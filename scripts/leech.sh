@@ -36,8 +36,15 @@ if [[ "$lower_url" == *.m3u8 || "$lower_url" == *.m3u ]]; then
   done
   ffmpeg -hide_banner -loglevel warning -y \
     ${hflags[@]:-} \
+    -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 \
     -i "$URL" \
     -map 0 -c copy -bsf:a aac_adtstoasc -movflags +faststart \
+    "$WORK/video.mp4" || \
+  ffmpeg -hide_banner -loglevel warning -y \
+    ${hflags[@]:-} \
+    -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 \
+    -i "$URL" \
+    -map 0 -c copy -movflags +faststart \
     "$WORK/video.mp4"
 else
   echo "[leech] direct download"
