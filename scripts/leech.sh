@@ -53,7 +53,7 @@ else
   }
   if [[ -f "$WORK/raw.bin" && ! -f "$WORK/video.mp4" ]]; then
     echo "[leech] remuxing with faststart"
-    ffmpeg -hide_banner -loglevel warning -y -i "$WORK/raw.bin" -c copy -bsf:a aac_adtstoasc -movflags +faststart "$WORK/video.mp4" || {
+    ffmpeg -hide_banner -loglevel warning -y -i "$WORK/raw.bin" -c copy -movflags +faststart "$WORK/video.mp4" || {
       echo "[leech] remux to mp4 failed, keeping original container"
       mv "$WORK/raw.bin" "$WORK/video.mp4"
     }

@@ -32,18 +32,18 @@ async def main() -> int:
 
     api_id = int(os.environ["TG_API_ID"])
     api_hash = os.environ["TG_API_HASH"]
-    session = os.environ["TG_SESSION_STRING"]
+    bot_token = os.environ.get("TG_BOT_TOKEN", "").strip()
+    session = os.environ.get("TG_SESSION_STRING", "").strip()
     caption = open(args.caption_file, encoding="utf-8").read().strip()
     channel = int(args.channel)
 
     results = []
-    async with Client(
-        "leech-runner",
-        api_id=api_id,
-        api_hash=api_hash,
-        session_string=session,
-        in_memory=True,
-    ) as app:
+    client_kwargs = dict(api_id=api_id, api_hash=api_hash, in_memory=True, no_updates=True)
+    if bot_token:
+        client_kwargs["bot_token"] = bot_token
+    else:
+        client_kwargs["session_string"] = session
+    async with Client("leech-runner", **client_kwargs) as app:
         for path in args.parts:
             size = os.path.getsize(path)
             name = os.path.basename(path)
