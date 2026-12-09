@@ -12,6 +12,7 @@ Env:
 import argparse
 import asyncio
 import os
+import re
 import sys
 
 from pyrogram import Client
@@ -33,9 +34,13 @@ def collect_tokens() -> list:
     first = os.environ.get("TG_BOT_TOKEN", "").strip()
     if first and first not in tokens:
         tokens.insert(0, first)
-    for i in range(2, 6):
-        t = os.environ.get(f"TG_BOT_TOKEN_{i}", "").strip()
-        if t and t not in tokens:
+    numbered = []
+    for key, val in os.environ.items():
+        m = re.fullmatch(r"TG_BOT_TOKEN_(\d+)", key)
+        if m and val.strip():
+            numbered.append((int(m.group(1)), val.strip()))
+    for _i, t in sorted(numbered):
+        if t not in tokens:
             tokens.append(t)
     return tokens
 
