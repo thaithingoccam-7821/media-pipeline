@@ -37,7 +37,7 @@ if [[ "$lower_url" == *.m3u8 || "$lower_url" == *.m3u ]]; then
   ffmpeg -hide_banner -loglevel warning -y \
     ${hflags[@]:-} \
     -i "$URL" \
-    -c copy -bsf:a aac_adtstoasc -movflags +faststart \
+    -map 0 -c copy -bsf:a aac_adtstoasc -movflags +faststart \
     "$WORK/video.mp4"
 else
   echo "[leech] direct download"
@@ -49,11 +49,14 @@ else
   done
   "${aria_args[@]}" "$URL" || {
     echo "[leech] aria2 failed, trying ffmpeg direct"
-    ffmpeg -hide_banner -loglevel warning -y -i "$URL" -c copy -movflags +faststart "$WORK/video.mp4"
+    ffmpeg -hide_banner -loglevel warning -y -i "$URL" -map 0 -c copy -movflags +faststart "$WORK/video.mp4" || \
+      ffmpeg -hide_banner -loglevel warning -y -i "$URL" -map 0 -c copy -c:s mov_text -movflags +faststart "$WORK/video.mp4"
   }
   if [[ -f "$WORK/raw.bin" && ! -f "$WORK/video.mp4" ]]; then
     echo "[leech] remuxing with faststart"
-    ffmpeg -hide_banner -loglevel warning -y -i "$WORK/raw.bin" -c copy -movflags +faststart "$WORK/video.mp4" || {
+    ffmpeg -hide_banner -loglevel warning -y -i "$WORK/raw.bin" -map 0 -c copy -movflags +faststart "$WORK/video.mp4" || \
+    ffmpeg -hide_banner -loglevel warning -y -i "$WORK/raw.bin" -map 0 -c copy -c:s mov_text -movflags +faststart "$WORK/video.mp4" || \
+    ffmpeg -hide_banner -loglevel warning -y -i "$WORK/raw.bin" -map 0:v -map 0:a -c copy -movflags +faststart "$WORK/video.mp4" || {
       echo "[leech] remux to mp4 failed, keeping original container"
       mv "$WORK/raw.bin" "$WORK/video.mp4"
     }
