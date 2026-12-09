@@ -52,33 +52,52 @@ else
     ffmpeg -hide_banner -loglevel warning -y -i "$URL" -map 0 -c copy -movflags +faststart "$WORK/video.mp4" || \
       ffmpeg -hide_banner -loglevel warning -y -i "$URL" -map 0 -c copy -c:s mov_text -movflags +faststart "$WORK/video.mp4"
   }
-  if [[ -f "$WORK/raw.bin" && ! -f "$WORK/video.mp4" ]]; then
-    echo "[leech] remuxing with faststart"
-    ffmpeg -hide_banner -loglevel warning -y -i "$WORK/raw.bin" -map 0 -c copy -movflags +faststart "$WORK/video.mp4" || \
-    ffmpeg -hide_banner -loglevel warning -y -i "$WORK/raw.bin" -map 0 -c copy -c:s mov_text -movflags +faststart "$WORK/video.mp4" || \
-    ffmpeg -hide_banner -loglevel warning -y -i "$WORK/raw.bin" -map 0:v -map 0:a -c copy -movflags +faststart "$WORK/video.mp4" || {
-      echo "[leech] remux to mp4 failed, keeping original container"
+  if [[ -f "$WORK/raw.bin" && ! -f "$WORK/video.mp4" && ! -f "$WORK/video.mkv" ]]; then
+    fmt=$(ffprobe -v error -show_entries format=format_name -of default=nw=1:nk=1 "$WORK/raw.bin" 2>/dev/null || echo "")
+    echo "[leech] probe format: $fmt"
+    if [[ "$fmt" == *matroska* ]]; then
+      echo "[leech] mkv source: keeping original container (no remux)"
+      mv "$WORK/raw.bin" "$WORK/video.mkv"
+    elif [[ "$fmt" == *mov* || "$fmt" == *mp4* ]]; then
+      echo "[leech] mp4/mov source: keeping original container (no remux)"
       mv "$WORK/raw.bin" "$WORK/video.mp4"
-    }
-    rm -f "$WORK/raw.bin"
+    else
+      echo "[leech] remuxing to mp4"
+      ffmpeg -hide_banner -loglevel warning -y -i "$WORK/raw.bin" -map 0 -c copy -movflags +faststart "$WORK/video.mp4" || \
+      ffmpeg -hide_banner -loglevel warning -y -i "$WORK/raw.bin" -map 0 -c copy -c:s mov_text -movflags +faststart "$WORK/video.mp4" || \
+      ffmpeg -hide_banner -loglevel warning -y -i "$WORK/raw.bin" -map 0:v -map 0:a -c copy -movflags +faststart "$WORK/video.mp4" || {
+        echo "[leech] remux failed, keeping original container"
+        mv "$WORK/raw.bin" "$WORK/video.mp4"
+      }
+      rm -f "$WORK/raw.bin"
+    fi
   fi
 fi
 
-[[ -f "$WORK/video.mp4" ]] || { echo "[leech] ERROR: no output file"; exit 1; }
+VIDEO="$WORK/video.mp4"
+if [[ -f "$WORK/video.mkv" ]]; then VIDEO="$WORK/video.mkv"; echo ".mkv" > "$PARTS/ext"; else echo ".mp4" > "$PARTS/ext"; fi
+[[ -f "$VIDEO" ]] || { echo "[leech] ERROR: no output file"; exit 1; }
 
-SIZE=$(stat -c%s "$WORK/video.mp4")
+SIZE=$(stat -c%s "$VIDEO")
 echo "[leech] final size: $SIZE bytes"
 
 LIMIT=$((1900 * 1024 * 1024))
 if (( SIZE > LIMIT )); then
-  echo "[leech] splitting into ${LIMIT}-byte parts"
-  split -b "$LIMIT" -d -a 3 "$WORK/video.mp4" "$PARTS/part_"
-  rm -f "$WORK/video.mp4"
+  echo "[leech] progressive split into ${LIMIT}-byte parts (frees disk as it goes)"
+  total=$SIZE; off=0; i=0
+  while (( off < total )); do
+    chunk=$(( total - off < LIMIT ? total - off : LIMIT ))
+    printf -v pname "%s/part_%03d" "$PARTS" "$i"
+    dd if="$VIDEO" of="$pname" bs=8M iflag=skip_bytes,count_bytes skip=$off count=$chunk status=none
+    fallocate --punch-hole --keep-size --offset 0 --length $((off + chunk)) "$VIDEO" 2>/dev/null || true
+    off=$((off + chunk)); i=$((i+1))
+  done
+  rm -f "$VIDEO"
 else
-  mv "$WORK/video.mp4" "$PARTS/part_000"
+  mv "$VIDEO" "$PARTS/part_000"
 fi
 
-COUNT=$(ls "$PARTS"/part_* | wc -l)
+COUNT=$(ls "$PARTS"/part_[0-9]* 2>/dev/null | wc -l)
 echo "$COUNT" > "$PARTS/count"
-echo "[leech] parts: $COUNT"
+echo "[leech] parts: $COUNT, container: $(cat "$PARTS/ext")"
 ls -la "$PARTS"

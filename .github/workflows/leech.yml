@@ -44,6 +44,10 @@ on:
         required: false
         default: ""
 
+concurrency:
+  group: leech-${{ inputs.job_id }}
+  cancel-in-progress: true
+
 jobs:
   leech:
     runs-on: ubuntu-latest
@@ -86,7 +90,8 @@ jobs:
           python3 scripts/prepare.py \
             --title "$TITLE" --year "$YEAR" --quality "$QUALITY" \
             --imdb-id "$IMDB" --tmdb-id "$TMDB" --media-type "$MTYPE" \
-            --season "$SEASON" --episode "$EPISODE" --episode-title "$EPTITLE"
+            --season "$SEASON" --episode "$EPISODE" --episode-title "$EPTITLE" \
+            --ext "$(cat parts/ext 2>/dev/null || echo .mp4)"
           echo "--- caption:"
           cat caption.txt
 
