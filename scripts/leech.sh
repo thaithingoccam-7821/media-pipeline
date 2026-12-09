@@ -5,6 +5,8 @@
 # Produces: parts/part_000 ... and prints part count to parts/count
 set -euo pipefail
 
+BROWSER_UA="Mozilla/5.0 (X11; Linux x86_64; rv:109.0) Gecko/20100101 Firefox/116.0"
+
 URL="$1"
 OUTBASE="${2:-video}"
 HEADERS_JSON="${3:-}"
@@ -35,12 +37,14 @@ if [[ "$lower_url" == *.m3u8 || "$lower_url" == *.m3u ]]; then
     [[ -n "$h" && "$h" != "-H" ]] && hflags+=(-headers "$h\r\n")
   done
   ffmpeg -hide_banner -loglevel warning -y \
+    -user_agent "$BROWSER_UA" \
     ${hflags[@]:-} \
     -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 \
     -i "$URL" \
     -map 0 -c copy -bsf:a aac_adtstoasc -movflags +faststart \
     "$WORK/video.mp4" || \
   ffmpeg -hide_banner -loglevel warning -y \
+    -user_agent "$BROWSER_UA" \
     ${hflags[@]:-} \
     -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 \
     -i "$URL" \
