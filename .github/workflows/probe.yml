@@ -1,0 +1,20 @@
+name: probe
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        required: true
+        type: string
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: probe url
+        run: |
+          UA="Mozilla/5.0 (X11; Linux x86_64; rv:109.0) Gecko/20100101 Firefox/116.0"
+          echo "curl direct:"
+          curl -s -o /dev/null -w "%{http_code}\n" --max-time 15 -A "$UA" -H "Referer: https://dexter.pw/" "${{ inputs.url }}"
+          echo "curl no-referer:"
+          curl -s -o /dev/null -w "%{http_code}\n" --max-time 15 -A "$UA" "${{ inputs.url }}"
+          echo "runner ip:"
+          curl -s --max-time 10 https://api.ipify.org || echo "ipify fail"
