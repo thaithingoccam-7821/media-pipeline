@@ -9,12 +9,22 @@ jobs:
   probe:
     runs-on: ubuntu-latest
     steps:
-      - name: probe url
+      - name: probe ffmpeg
         run: |
           UA="Mozilla/5.0 (X11; Linux x86_64; rv:109.0) Gecko/20100101 Firefox/116.0"
-          echo "curl direct:"
-          curl -s -o /dev/null -w "%{http_code}\n" --max-time 15 -A "$UA" -H "Referer: https://dexter.pw/" "${{ inputs.url }}"
-          echo "curl no-referer:"
-          curl -s -o /dev/null -w "%{http_code}\n" --max-time 15 -A "$UA" "${{ inputs.url }}"
-          echo "runner ip:"
-          curl -s --max-time 10 https://api.ipify.org || echo "ipify fail"
+          echo "--- ffmpeg with UA only ---"
+          timeout 30 ffmpeg -hide_banner -loglevel warning -y \
+            -user_agent "$UA" \
+            -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 \
+            -i "${{ inputs.url }}" \
+            -map 0 -c copy -t 8 -movflags +faststart /tmp/t1.mp4 2>&1 | tail -3
+          ls -la /tmp/t1.mp4 2>/dev/null || echo "t1 missing"
+          echo "--- ffmpeg with UA+headers as leech does ---"
+          timeout 30 ffmpeg -hide_banner -loglevel warning -y \
+            -user_agent "$UA" \
+            -headers "Referer: https://dexter.pw/\r\n" \
+            -headers "User-Agent: $UA\r\n" \
+            -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 \
+            -i "${{ inputs.url }}" \
+            -map 0 -c copy -t 8 -movflags +faststart /tmp/t2.mp4 2>&1 | tail -3
+          ls -la /tmp/t2.mp4 2>/dev/null || echo "t2 missing"
