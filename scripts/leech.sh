@@ -16,6 +16,32 @@ PARTS="$(pwd)/parts"
 rm -rf "$WORK" "$PARTS"
 mkdir -p "$WORK" "$PARTS"
 
+# background progress reporter: maps download progress into 10-66%
+if [[ -n "${PROGRESS_URL:-}" && -n "${JOB_ID:-}" ]]; then
+  (
+    while sleep 20; do
+      frac=""
+      if [[ -f "$WORK/expected_size" ]]; then
+        exp=$(cat "$WORK/expected_size" 2>/dev/null || echo 0)
+        cur=0
+        [[ -f "$WORK/raw.bin" ]] && cur=$(stat -c%s "$WORK/raw.bin" 2>/dev/null || echo 0)
+        if (( exp > 0 && cur > 0 )); then frac=$(python3 -c "print(min(0.99, $cur/$exp))"); fi
+      fi
+      if [[ -z "$frac" && -f "$WORK/expected_segs" && -d "$WORK/segs" ]]; then
+        exp=$(cat "$WORK/expected_segs" 2>/dev/null || echo 0)
+        cur=$(ls "$WORK/segs" 2>/dev/null | wc -l)
+        if (( exp > 0 && cur > 0 )); then frac=$(python3 -c "print(min(0.99, $cur/$exp))"); fi
+      fi
+      if [[ -n "$frac" ]]; then
+        pct=$(python3 -c "print(int(10 + 56*$frac))")
+        python3 scripts/progress.py "$pct" downloading || true
+      fi
+    done
+  ) &
+  PROG_PID=$!
+  trap 'kill $PROG_PID 2>/dev/null || true' EXIT
+fi
+
 header_args=()
 if [[ -n "$HEADERS_JSON" && "$HEADERS_JSON" != "{}" ]]; then
   while IFS= read -r line; do
@@ -99,6 +125,7 @@ with open(sys.argv[3], "w") as f:
 PYS
   NSEG=$(wc -l < "$WORK/seglist.txt" | tr -d ' ')
   echo "[leech] downloading $NSEG segments"
+  echo "$NSEG" > "$WORK/expected_segs"
   python3 - "$WORK/seglist.txt" "$SEGDIR" "$BROWSER_UA" "$HEADERS_JSON" <<'PYD' || { echo "[leech] segment download failed"; exit 8; }
 import sys, subprocess, json
 from concurrent.futures import ThreadPoolExecutor
@@ -188,6 +215,11 @@ PYD
   rm -rf "$SEGDIR"
 else
   echo "[leech] direct download"
+  cl_headers=(-sI -L --max-time 15 -A "$BROWSER_UA")
+  for ((i=0; i<${#header_args[@]}; i+=2)); do
+    cl_headers+=(-H "${header_args[i+1]}")
+  done
+  curl "${cl_headers[@]}" "$URL" 2>/dev/null | grep -i '^content-length:' | tail -1 | tr -dc '0-9' > "$WORK/expected_size" || true
   aria_args=(aria2c -x 16 -s 16 -k 8M --max-tries=5 --retry-wait=3
     --file-allocation=none --console-log-level=warn --summary-interval=30
     -d "$WORK" -o raw.bin)
@@ -223,6 +255,7 @@ fi
 
 VIDEO="$WORK/video.mp4"
 if [[ -f "$WORK/video.mkv" ]]; then VIDEO="$WORK/video.mkv"; echo ".mkv" > "$PARTS/ext"; else echo ".mp4" > "$PARTS/ext"; fi
+python3 scripts/progress.py 68 processing 2>/dev/null || true
 # sanity: require a valid video file with real content
 if [[ ! -f "$VIDEO" || $(stat -c %s "$VIDEO" 2>/dev/null || echo 0) -lt 52428800 ]]; then
   echo "[leech] FATAL: no valid video produced (missing or <50MB)"; exit 8

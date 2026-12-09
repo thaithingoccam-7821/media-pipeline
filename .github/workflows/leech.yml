@@ -72,7 +72,11 @@ jobs:
         env:
           INPUT_URL: ${{ inputs.video_url }}
           INPUT_HEADERS: ${{ inputs.headers_json }}
+          WEBHOOK_URL: ${{ secrets.VPS_WEBHOOK_URL }}
+          VPS_API_KEY: ${{ secrets.VPS_API_KEY }}
+          JOB_ID: ${{ inputs.job_id }}
         run: |
+          export PROGRESS_URL="${WEBHOOK_URL/external-complete/external-progress}"
           bash scripts/leech.sh "$INPUT_URL" video "$INPUT_HEADERS"
 
       - name: Prepare caption and part names
@@ -113,7 +117,11 @@ jobs:
           TG_BOT_TOKEN_11: ${{ secrets.TG_BOT_TOKEN_11 }}
           TG_BOT_TOKEN_12: ${{ secrets.TG_BOT_TOKEN_12 }}
           TG_CHANNEL_ID: ${{ secrets.TG_CHANNEL_ID }}
+          WEBHOOK_URL: ${{ secrets.VPS_WEBHOOK_URL }}
+          VPS_API_KEY: ${{ secrets.VPS_API_KEY }}
+          JOB_ID: ${{ inputs.job_id }}
         run: |
+          export PROGRESS_URL="${WEBHOOK_URL/external-complete/external-progress}"
           python3 scripts/upload.py \
             --channel "$TG_CHANNEL_ID" \
             --caption-file caption.txt \

@@ -45,18 +45,38 @@ def collect_tokens() -> list:
     return tokens
 
 
+UPLOAD_TOTAL = {"bytes": 0, "done_bytes": 0, "base": 0}
+
+
+def report_upload_progress(cur_extra: int = 0) -> None:
+    if not os.environ.get("PROGRESS_URL") or not os.environ.get("JOB_ID"):
+        return
+    total = UPLOAD_TOTAL["bytes"]
+    if total <= 0:
+        return
+    frac = min(0.99, (UPLOAD_TOTAL["done_bytes"] + cur_extra) / total)
+    pct = 70 + int(28 * frac)
+    os.system(f"python3 scripts/progress.py {pct} uploading >/dev/null 2>&1 &")
+
+
 async def upload_part(app: Client, channel: int, path: str, caption: str, bot_idx: int) -> dict:
     size = os.path.getsize(path)
     name = os.path.basename(path)
     print(f"[upload] start {name} ({human(size)}) bot{bot_idx + 1}", flush=True)
     import time
     last_log = [0.0]
+    part_base = [0]
 
     def progress(cur: int, total: int) -> None:
         now = time.time()
         if now - last_log[0] >= 20:
             last_log[0] = now
             print(f"[upload] {name}: {human(cur)}/{human(total)}", flush=True)
+            report_upload_progress(cur)
+        if cur >= total:
+            UPLOAD_TOTAL["done_bytes"] += total - part_base[0]
+            part_base[0] = total
+            report_upload_progress(0)
 
     msg = await app.send_document(
         channel,
@@ -106,6 +126,8 @@ async def main() -> int:
 
     print(f"[upload] {len(clients)} uploader(s) for {len(args.parts)} part(s)", flush=True)
     results = [None] * len(args.parts)
+    UPLOAD_TOTAL["bytes"] = sum(os.path.getsize(p) for p in args.parts)
+    report_upload_progress(0)
 
     async def worker(idx: int, path: str):
         # primary bot round-robin; on failure try each other bot once
