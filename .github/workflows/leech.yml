@@ -39,6 +39,10 @@ on:
         description: "Optional JSON object of HTTP headers for download"
         required: false
         default: ""
+      job_id:
+        description: "Optional TeleHub ingest job id for webhook correlation"
+        required: false
+        default: ""
 
 jobs:
   leech:
@@ -131,6 +135,7 @@ jobs:
               "media_type": """${{ inputs.media_type }}""",
               "season": """${{ inputs.season }}""",
               "episode": """${{ inputs.episode }}""",
+              "job_id": """${{ inputs.job_id }}""",
               "meta": meta,
               "parts": parts,
           }
