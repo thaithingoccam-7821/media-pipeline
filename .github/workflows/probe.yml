@@ -1,32 +1,27 @@
 name: probe
 on:
   workflow_dispatch:
-    inputs:
-      url:
-        required: true
-        type: string
 jobs:
   probe:
     runs-on: ubuntu-latest
     steps:
-      - name: install ffmpeg
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null && ffmpeg -version | head -1
-      - name: probe ffmpeg
+      - name: probe netshows
         run: |
-          UA="Mozilla/5.0 (X11; Linux x86_64; rv:109.0) Gecko/20100101 Firefox/116.0"
-          echo "--- A: ffmpeg UA only ---"
-          timeout 40 ffmpeg -hide_banner -loglevel warning -y \
-            -user_agent "$UA" \
-            -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 \
-            -i "${{ inputs.url }}" \
-            -map 0 -c copy -t 6 /tmp/t1.mp4 2>&1 | tail -2
-          ls -la /tmp/t1.mp4 2>/dev/null | awk '{print "t1 size:", $5}' || echo "t1 missing"
-          echo "--- B: leech-style headers ---"
-          timeout 40 ffmpeg -hide_banner -loglevel warning -y \
-            -user_agent "$UA" \
-            -headers "Referer: https://dexter.pw/\r\n" \
-            -headers "User-Agent: $UA\r\n" \
-            -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 \
-            -i "${{ inputs.url }}" \
-            -map 0 -c copy -t 6 /tmp/t2.mp4 2>&1 | tail -2
-          ls -la /tmp/t2.mp4 2>/dev/null | awk '{print "t2 size:", $5}' || echo "t2 missing"
+          UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+          echo "--- vidzee proxy playlist:"
+          curl -s --max-time 15 -A "$UA" -o /tmp/vz.m3u8 -w "%{http_code}\n" "https://netshows-stremio-addon.alistair-castanedahugh750.workers.dev/vz/aHR0cHM6Ly9wbGFuZXRhcnlvZHlzc2V5Lnh5ei9zZWcveWoxMDI1VmlHOUY0dUdpSHhkTWZ3ZlROdHJpTEJFSVBWX094eV9yNkJieUxBeENOYzRFVEpkZy0zd2R2N2Q2UnBhMWpGdXl2RUo4YVZyTVlUYWl6bXJYNWhRWkNYR2tkakowWHpPTGVDalFBTkZ3YXh3dmtDQUFjZE1pakVWN2M1U3hZcVNPMHpsSGZHdFpIZGo0andBMGtPTlk2NHJqczFQZmJZZElUN3Vua2Y5Zw"
+          head -c 200 /tmp/vz.m3u8 | tr '\n' '|'; echo
+          echo "--- first segment url extraction:"
+          SEG=$(grep -v "^#" /tmp/vz.m3u8 | head -1)
+          echo "seg raw: $SEG"
+          # resolve relative
+          if [[ "$SEG" != http* ]]; then SEG="${VZ%/*}/$SEG"; fi
+          curl -s --max-time 15 -A "$UA" -o /tmp/seg.bin -w "seg fetch: %{http_code} size %{size_download}\n" "$SEG"
+          echo "--- vidbolt direct playlist:"
+          curl -s --max-time 15 -A "$UA" -o /tmp/vb.m3u8 -w "%{http_code}\n" "https://img.rousav.tech/media/585236a67be612aa760c/tiles.m3u8?api_key=0f461eaa465bb2a7acd037425217f2f209ef540a3171e1ac"
+          head -c 200 /tmp/vb.m3u8 | tr '\n' '|'; echo
+          SEG2=$(grep -v "^#" /tmp/vb.m3u8 | head -1)
+          [[ "$SEG2" != http* ]] && SEG2="${VB%/*}/$SEG2"
+          # keep query string of playlist if present
+          if [[ "$VB" == *\?* && "$SEG2" != *\?* ]]; then SEG2="$SEG2?${VB#*\?}"; fi
+          curl -s --max-time 15 -A "$UA" -o /tmp/seg2.bin -w "seg2 fetch: %{http_code} size %{size_download}\n" "$SEG2"
