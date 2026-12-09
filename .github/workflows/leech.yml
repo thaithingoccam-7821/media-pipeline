@@ -1,0 +1,148 @@
+name: leech
+
+on:
+  workflow_dispatch:
+    inputs:
+      video_url:
+        description: "Direct video URL or m3u8"
+        required: true
+      title:
+        description: "Movie/episode title"
+        required: true
+      year:
+        description: "Release year"
+        required: false
+        default: ""
+      quality:
+        description: "Quality label e.g. 1080p"
+        required: false
+        default: ""
+      imdb_id:
+        required: false
+        default: ""
+      tmdb_id:
+        required: false
+        default: ""
+      media_type:
+        required: false
+        default: "movie"
+      season:
+        required: false
+        default: ""
+      episode:
+        required: false
+        default: ""
+      episode_title:
+        required: false
+        default: ""
+      headers_json:
+        description: "Optional JSON object of HTTP headers for download"
+        required: false
+        default: ""
+
+jobs:
+  leech:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h /
+
+      - name: Install tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg aria2 jq >/dev/null
+          python3 -m pip install --quiet --upgrade pip
+          python3 -m pip install --quiet pyrofork tgcrypto
+          ffmpeg -version | head -1
+
+      - name: Download and repackage
+        env:
+          INPUT_URL: ${{ inputs.video_url }}
+          INPUT_HEADERS: ${{ inputs.headers_json }}
+        run: |
+          bash scripts/leech.sh "$INPUT_URL" video "$INPUT_HEADERS"
+
+      - name: Prepare caption and part names
+        env:
+          TITLE: ${{ inputs.title }}
+          YEAR: ${{ inputs.year }}
+          QUALITY: ${{ inputs.quality }}
+          IMDB: ${{ inputs.imdb_id }}
+          TMDB: ${{ inputs.tmdb_id }}
+          MTYPE: ${{ inputs.media_type }}
+          SEASON: ${{ inputs.season }}
+          EPISODE: ${{ inputs.episode }}
+          EPTITLE: ${{ inputs.episode_title }}
+        run: |
+          python3 scripts/prepare.py \
+            --title "$TITLE" --year "$YEAR" --quality "$QUALITY" \
+            --imdb-id "$IMDB" --tmdb-id "$TMDB" --media-type "$MTYPE" \
+            --season "$SEASON" --episode "$EPISODE" --episode-title "$EPTITLE"
+          echo "--- caption:"
+          cat caption.txt
+
+      - name: Upload parts to Telegram
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+          TG_SESSION_STRING: ${{ secrets.TG_SESSION_STRING }}
+          TG_CHANNEL_ID: ${{ secrets.TG_CHANNEL_ID }}
+        run: |
+          python3 scripts/upload.py \
+            --channel "$TG_CHANNEL_ID" \
+            --caption-file caption.txt \
+            parts/final/*
+
+      - name: Notify VPS webhook
+        if: always()
+        env:
+          WEBHOOK_URL: ${{ secrets.VPS_WEBHOOK_URL }}
+          VPS_API_KEY: ${{ secrets.VPS_API_KEY }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          if [ -z "$WEBHOOK_URL" ]; then
+            echo "no webhook configured, skipping"
+            exit 0
+          fi
+          python3 - <<'EOF'
+          import json, os, urllib.request
+          meta = {}
+          try:
+              meta = json.load(open("meta.json"))
+          except Exception:
+              pass
+          parts = []
+          try:
+              parts = json.load(open("parts.json"))
+          except Exception:
+              pass
+          payload = {
+              "status": os.environ["JOB_STATUS"],
+              "title": """${{ inputs.title }}""",
+              "year": """${{ inputs.year }}""",
+              "quality": """${{ inputs.quality }}""",
+              "imdb_id": """${{ inputs.imdb_id }}""",
+              "tmdb_id": """${{ inputs.tmdb_id }}""",
+              "media_type": """${{ inputs.media_type }}""",
+              "season": """${{ inputs.season }}""",
+              "episode": """${{ inputs.episode }}""",
+              "meta": meta,
+              "parts": parts,
+          }
+          req = urllib.request.Request(
+              os.environ["WEBHOOK_URL"],
+              data=json.dumps(payload).encode(),
+              headers={
+                  "Content-Type": "application/json",
+                  "X-API-Key": os.environ.get("VPS_API_KEY", ""),
+              },
+          )
+          try:
+              with urllib.request.urlopen(req, timeout=30) as r:
+                  print("webhook:", r.status)
+          except Exception as e:
+              print("webhook failed (non-fatal):", e)
+          EOF
