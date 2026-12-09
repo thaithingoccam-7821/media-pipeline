@@ -121,20 +121,44 @@ try:
 except Exception:
     pass
 
+import time, random, threading
+
+rate_limit_until = [0.0]
+rl_lock = threading.Lock()
+
+def note_failure():
+    with rl_lock:
+        rate_limit_until[0] = time.time() + 45
+
+def wait_gate():
+    while True:
+        with rl_lock:
+            remaining = rate_limit_until[0] - time.time()
+        if remaining <= 0:
+            return
+        time.sleep(min(remaining, 5) + random.random())
+
 def dl(entry):
     idx, url = entry
     out = f"{segdir}/seg_{idx}"
-    cmd = ["curl", "-sS", "--fail", "--retry", "4", "--retry-delay", "2", "--retry-all-errors",
+    cmd = ["curl", "-sS", "--fail", "--retry", "2", "--retry-delay", "2", "--retry-all-errors",
            "-A", ua] + extra + ["-o", out, url]
-    for attempt in range(3):
+    for attempt in range(6):
+        wait_gate()
         r = subprocess.run(cmd, capture_output=True)
         if r.returncode == 0:
             return None
+        err = r.stderr.decode()
+        if " 403" in err or " 502" in err or " 429" in err:
+            note_failure()
+            time.sleep(10 + random.random() * 10)
+        else:
+            time.sleep(2)
     return f"seg {idx} failed: {r.stderr.decode()[:120]}"
 
 errors = []
 done = 0
-with ThreadPoolExecutor(max_workers=10) as ex:
+with ThreadPoolExecutor(max_workers=5) as ex:
     for res in ex.map(dl, entries):
         done += 1
         if res:
@@ -143,6 +167,7 @@ with ThreadPoolExecutor(max_workers=10) as ex:
             print(f"[hls] {done}/{len(entries)}", flush=True)
 if errors:
     print("\n".join(errors[:5]))
+    print(f"[hls] {len(errors)} segments failed")
     sys.exit(1)
 print(f"[hls] all {len(entries)} segments downloaded")
 PYD
