@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Upload video parts to a Telegram channel using pyrofork.
+"""Upload video parts to a Telegram channel using pyrofork, multi-bot rotation.
 
 Usage:
   python3 upload.py --channel CHANNEL_ID --caption-file caption.txt part1 part2 ...
 
 Env:
-  TG_API_ID, TG_API_HASH, TG_SESSION_STRING (pyrofork session string)
+  TG_API_ID, TG_API_HASH
+  TG_BOT_TOKEN (bot 1) + optional TG_BOT_TOKEN_2..TG_BOT_TOKEN_4, or TG_BOT_TOKENS comma-separated.
+  TG_SESSION_STRING fallback when no bot token at all.
 """
 import argparse
 import asyncio
@@ -23,6 +25,46 @@ def human(n: float) -> str:
     return f"{n:.1f}GB"
 
 
+def collect_tokens() -> list:
+    tokens = []
+    blob = os.environ.get("TG_BOT_TOKENS", "").strip()
+    if blob:
+        tokens.extend(t.strip() for t in blob.split(",") if t.strip())
+    first = os.environ.get("TG_BOT_TOKEN", "").strip()
+    if first and first not in tokens:
+        tokens.insert(0, first)
+    for i in range(2, 6):
+        t = os.environ.get(f"TG_BOT_TOKEN_{i}", "").strip()
+        if t and t not in tokens:
+            tokens.append(t)
+    return tokens
+
+
+async def upload_part(app: Client, channel: int, path: str, caption: str, bot_idx: int) -> dict:
+    size = os.path.getsize(path)
+    name = os.path.basename(path)
+    print(f"[upload] start {name} ({human(size)}) bot{bot_idx + 1}", flush=True)
+    import time
+    last_log = [0.0]
+
+    def progress(cur: int, total: int) -> None:
+        now = time.time()
+        if now - last_log[0] >= 20:
+            last_log[0] = now
+            print(f"[upload] {name}: {human(cur)}/{human(total)}", flush=True)
+
+    msg = await app.send_document(
+        channel,
+        path,
+        caption=caption,
+        file_name=name,
+        force_document=True,
+        progress=progress,
+    )
+    print(f"[upload] done {name} -> message_id={msg.id} (bot{bot_idx + 1})", flush=True)
+    return {"part": name, "message_id": msg.id, "size": size}
+
+
 async def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--channel", required=True)
@@ -32,45 +74,59 @@ async def main() -> int:
 
     api_id = int(os.environ["TG_API_ID"])
     api_hash = os.environ["TG_API_HASH"]
-    bot_token = os.environ.get("TG_BOT_TOKEN", "").strip()
+    tokens = collect_tokens()
     session = os.environ.get("TG_SESSION_STRING", "").strip()
     caption = open(args.caption_file, encoding="utf-8").read().strip()
     channel = int(args.channel)
 
-    results = []
-    client_kwargs = dict(api_id=api_id, api_hash=api_hash, in_memory=True, no_updates=True)
-    if bot_token:
-        client_kwargs["bot_token"] = bot_token
+    if not tokens and not session:
+        print("[upload] FATAL: no bot token or session string", flush=True)
+        return 2
+
+    # one client per bot (or single session client)
+    clients = []
+    if tokens:
+        for i, tok in enumerate(tokens):
+            clients.append(Client(f"leech-bot{i + 1}", api_id=api_id, api_hash=api_hash, bot_token=tok, in_memory=True, no_updates=True))
     else:
-        client_kwargs["session_string"] = session
-    async with Client("leech-runner", **client_kwargs) as app:
-        for path in args.parts:
-            size = os.path.getsize(path)
-            name = os.path.basename(path)
-            print(f"[upload] start {name} ({human(size)})", flush=True)
-            last_log = [0.0]
+        clients.append(Client("leech-runner", api_id=api_id, api_hash=api_hash, session_string=session, in_memory=True, no_updates=True))
 
-            def progress(cur: int, total: int) -> None:
-                import time
-                now = time.time()
-                if now - last_log[0] >= 20:
-                    last_log[0] = now
-                    print(f"[upload] {name}: {human(cur)}/{human(total)}", flush=True)
+    print(f"[upload] {len(clients)} uploader(s) for {len(args.parts)} part(s)", flush=True)
+    results = [None] * len(args.parts)
 
-            msg = await app.send_document(
-                channel,
-                path,
-                caption=caption,
-                file_name=name,
-                force_document=True,
-                progress=progress,
-            )
-            print(f"[upload] done {name} -> message_id={msg.id}", flush=True)
-            results.append({
-                "part": name,
-                "message_id": msg.id,
-                "size": size,
-            })
+    async def worker(idx: int, path: str):
+        # primary bot round-robin; on failure try each other bot once
+        order = [clients[(idx + off) % len(clients)] for off in range(len(clients))]
+        last_err = None
+        for app in order:
+            bot_idx = clients.index(app)
+            try:
+                results[idx] = await upload_part(app, channel, path, caption, bot_idx)
+                return
+            except Exception as e:
+                last_err = e
+                print(f"[upload] {os.path.basename(path)} failed on bot{bot_idx + 1}: {str(e)[:120]} — trying next", flush=True)
+                await asyncio.sleep(5)
+        raise last_err or RuntimeError("upload failed on all bots")
+
+    # connect all clients
+    for c in clients:
+        await c.start()
+    try:
+        # concurrent upload, bounded by number of bots * 2 (each bot can handle 2 parallel parts)
+        sem = asyncio.Semaphore(max(2, len(clients) * 2))
+
+        async def bounded(idx, path):
+            async with sem:
+                await worker(idx, path)
+
+        await asyncio.gather(*(bounded(i, p) for i, p in enumerate(args.parts)))
+    finally:
+        for c in clients:
+            try:
+                await c.stop()
+            except Exception:
+                pass
 
     import json
     with open(os.environ.get("PARTS_JSON", "parts.json"), "w", encoding="utf-8") as f:

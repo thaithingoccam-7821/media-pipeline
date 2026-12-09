@@ -101,6 +101,9 @@ jobs:
           TG_API_HASH: ${{ secrets.TG_API_HASH }}
           TG_SESSION_STRING: ${{ secrets.TG_SESSION_STRING }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_BOT_TOKEN_2: ${{ secrets.TG_BOT_TOKEN_2 }}
+          TG_BOT_TOKEN_3: ${{ secrets.TG_BOT_TOKEN_3 }}
+          TG_BOT_TOKEN_4: ${{ secrets.TG_BOT_TOKEN_4 }}
           TG_CHANNEL_ID: ${{ secrets.TG_CHANNEL_ID }}
         run: |
           python3 scripts/upload.py \
