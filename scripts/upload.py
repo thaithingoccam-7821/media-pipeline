@@ -89,12 +89,20 @@ async def main() -> int:
         return 2
 
     # one client per bot (or single session client)
+    # only use as many bots as there are parts — fewer simultaneous authorizations per job.
+    # rotate the starting bot by job content so concurrent jobs spread across the pool.
+    use_tokens = tokens
+    if tokens and len(tokens) > len(args.parts):
+        offset = hash(args.parts[0]) % len(tokens)
+        use_tokens = [tokens[(offset + i) % len(tokens)] for i in range(len(args.parts))]
     clients = []
-    if tokens:
-        for i, tok in enumerate(tokens):
-            clients.append(Client(f"leech-bot{i + 1}", api_id=api_id, api_hash=api_hash, bot_token=tok, in_memory=True, no_updates=True))
+    if use_tokens:
+        for i, tok in enumerate(use_tokens):
+            clients.append(Client(f"leech-bot{i + 1}", api_id=api_id, api_hash=api_hash, bot_token=tok,
+                                  in_memory=True, no_updates=True, sleep_threshold=900))
     else:
-        clients.append(Client("leech-runner", api_id=api_id, api_hash=api_hash, session_string=session, in_memory=True, no_updates=True))
+        clients.append(Client("leech-runner", api_id=api_id, api_hash=api_hash, session_string=session,
+                              in_memory=True, no_updates=True, sleep_threshold=900))
 
     print(f"[upload] {len(clients)} uploader(s) for {len(args.parts)} part(s)", flush=True)
     results = [None] * len(args.parts)
@@ -114,9 +122,18 @@ async def main() -> int:
                 await asyncio.sleep(5)
         raise last_err or RuntimeError("upload failed on all bots")
 
-    # connect all clients
+    # connect clients; drop bots that fail authorization instead of dying
+    live = []
     for c in clients:
-        await c.start()
+        try:
+            await c.start()
+            live.append(c)
+        except Exception as e:
+            print(f"[upload] a bot failed to authorize: {str(e)[:100]} — skipping it", flush=True)
+    clients[:] = live
+    if not clients:
+        print("[upload] FATAL: no bot could authorize", flush=True)
+        return 3
     try:
         # concurrent upload, bounded by number of bots * 2 (each bot can handle 2 parallel parts)
         sem = asyncio.Semaphore(max(2, len(clients) * 2))
