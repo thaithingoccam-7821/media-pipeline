@@ -32,24 +32,119 @@ lower_url="${lower_url,,}"
 
 if [[ "$lower_url" == *.m3u8 || "$lower_url" == *.m3u ]]; then
   echo "[leech] HLS input detected"
-  hflags=()
-  for h in "${header_args[@]:-}"; do
-    [[ -n "$h" && "$h" != "-H" ]] && hflags+=(-headers "$h\r\n")
+  SEGDIR="$WORK/segs"
+  mkdir -p "$SEGDIR"
+  curl_flags=(-sS --fail --retry 3 --retry-delay 2 -A "$BROWSER_UA")
+  for ((i=0; i<${#header_args[@]}; i+=2)); do
+    curl_flags+=(-H "${header_args[i+1]}")
   done
-  ffmpeg -hide_banner -loglevel warning -y \
-    -user_agent "$BROWSER_UA" \
-    ${hflags[@]:-} \
-    -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 \
-    -i "$URL" \
-    -map 0 -c copy -bsf:a aac_adtstoasc -movflags +faststart \
-    "$WORK/video.mp4" || \
-  ffmpeg -hide_banner -loglevel warning -y \
-    -user_agent "$BROWSER_UA" \
-    ${hflags[@]:-} \
-    -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 \
-    -i "$URL" \
-    -map 0 -c copy -movflags +faststart \
-    "$WORK/video.mp4"
+  # fetch playlist
+  curl "${curl_flags[@]}" -o "$WORK/playlist.m3u8" "$URL"
+  # if master playlist, pick highest-bandwidth variant
+  if grep -q "EXT-X-STREAM-INF" "$WORK/playlist.m3u8"; then
+    VURL=$(python3 - "$WORK/playlist.m3u8" "$URL" <<'PYV'
+import sys, re
+doc = open(sys.argv[1]).read()
+base = sys.argv[2].rsplit("/", 1)[0] + "/"
+best, best_bw = None, -1
+lines = [l.strip() for l in doc.splitlines() if l.strip()]
+for i, l in enumerate(lines):
+    if l.startswith("#EXT-X-STREAM-INF"):
+        bw = int((re.search(r"BANDWIDTH=(\d+)", l) or re.search(r"BANDWIDTH=(0)", l)).group(1))
+        url = lines[i+1] if i+1 < len(lines) else ""
+        if url and bw > best_bw:
+            best, best_bw = url, bw
+if best and not best.startswith("http"):
+    best = base + best
+print(best or "")
+PYV
+)
+    echo "[leech] master playlist, variant: $VURL"
+    curl "${curl_flags[@]}" -o "$WORK/playlist.m3u8" "$VURL"
+  fi
+  # build ordered segment list: EXT-X-MAP init first, then media segs
+  python3 - "$WORK/playlist.m3u8" "$URL" "$WORK/seglist.txt" <<'PYS'
+import sys, re
+doc = open(sys.argv[1]).read()
+base = sys.argv[2].rsplit("/", 1)[0] + "/"
+segs = []
+m = re.search(r'#EXT-X-MAP:URI="([^"]+)"', doc)
+if m:
+    segs.append(m.group(1))
+for line in doc.splitlines():
+    line = line.strip()
+    if line and not line.startswith("#"):
+        segs.append(line)
+def absu(u):
+    return u if u.startswith("http") else base + u
+with open(sys.argv[3], "w") as f:
+    for i, u in enumerate(segs):
+        f.write(f"{i:08d}\t{absu(u)}\n")
+PYS
+  NSEG=$(wc -l < "$WORK/seglist.txt" | tr -d ' ')
+  echo "[leech] downloading $NSEG segments"
+  python3 - "$WORK/seglist.txt" "$SEGDIR" "$BROWSER_UA" "$HEADERS_JSON" <<'PYD' || { echo "[leech] segment download failed"; exit 8; }
+import sys, subprocess, json
+from concurrent.futures import ThreadPoolExecutor
+
+seglist, segdir, ua, headers_json = sys.argv[1:5]
+entries = []
+for line in open(seglist):
+    line = line.rstrip("\n")
+    if not line:
+        continue
+    idx, url = line.split("\t", 1)
+    entries.append((idx, url))
+
+extra = []
+try:
+    for k, v in json.loads(headers_json or "{}").items():
+        if k.lower() == "user-agent":
+            continue
+        extra += ["-H", f"{k}: {v}"]
+except Exception:
+    pass
+
+def dl(entry):
+    idx, url = entry
+    out = f"{segdir}/seg_{idx}"
+    cmd = ["curl", "-sS", "--fail", "--retry", "4", "--retry-delay", "2", "--retry-all-errors",
+           "-A", ua] + extra + ["-o", out, url]
+    for attempt in range(3):
+        r = subprocess.run(cmd, capture_output=True)
+        if r.returncode == 0:
+            return None
+    return f"seg {idx} failed: {r.stderr.decode()[:120]}"
+
+errors = []
+done = 0
+with ThreadPoolExecutor(max_workers=10) as ex:
+    for res in ex.map(dl, entries):
+        done += 1
+        if res:
+            errors.append(res)
+        if done % 100 == 0:
+            print(f"[hls] {done}/{len(entries)}", flush=True)
+if errors:
+    print("\n".join(errors[:5]))
+    sys.exit(1)
+print(f"[hls] all {len(entries)} segments downloaded")
+PYD
+
+  # concatenate in order
+  INIT=""
+  grep -q "EXT-X-MAP" "$WORK/playlist.m3u8" && INIT="fmp4"
+  : > "$WORK/combined.bin"
+  for f in "$SEGDIR"/seg_*; do cat "$f" >> "$WORK/combined.bin"; done
+  if [[ "$INIT" == "fmp4" ]]; then
+    mv "$WORK/combined.bin" "$WORK/video.mp4"
+    echo "[leech] fMP4 HLS: concatenated $(du -h "$WORK/video.mp4" | cut -f1)"
+  else
+    mv "$WORK/combined.bin" "$WORK/combined.ts"
+    echo "[leech] TS HLS: remuxing locally"
+    ffmpeg -hide_banner -loglevel warning -y -i "$WORK/combined.ts" -map 0 -c copy -bsf:a aac_adtstoasc -movflags +faststart "$WORK/video.mp4" ||     ffmpeg -hide_banner -loglevel warning -y -i "$WORK/combined.ts" -map 0 -c copy -movflags +faststart "$WORK/video.mp4"
+  fi
+  rm -rf "$SEGDIR"
 else
   echo "[leech] direct download"
   aria_args=(aria2c -x 16 -s 16 -k 8M --max-tries=5 --retry-wait=3
