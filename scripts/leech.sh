@@ -30,7 +30,23 @@ fi
 lower_url="${URL%%\?*}"
 lower_url="${lower_url,,}"
 
+IS_HLS=0
 if [[ "$lower_url" == *.m3u8 || "$lower_url" == *.m3u ]]; then
+  IS_HLS=1
+elif [[ "$lower_url" != *.mp4 && "$lower_url" != *.mkv && "$lower_url" != *.avi && "$lower_url" != *.mov && "$lower_url" != *.ts && "$lower_url" != *.webm ]]; then
+  # unknown extension: probe content for HLS playlist signature
+  probe_headers=(-s -r 0-64 --max-time 15 -A "$BROWSER_UA")
+  for ((i=0; i<${#header_args[@]}; i+=2)); do
+    probe_headers+=(-H "${header_args[i+1]}")
+  done
+  sig=$(curl "${probe_headers[@]}" "$URL" 2>/dev/null | head -c 7 || true)
+  if [[ "$sig" == "#EXTM3U" ]]; then
+    echo "[leech] content-probe: HLS playlist detected (no .m3u8 extension)"
+    IS_HLS=1
+  fi
+fi
+
+if [[ "$IS_HLS" == "1" ]]; then
   echo "[leech] HLS input detected"
   SEGDIR="$WORK/segs"
   mkdir -p "$SEGDIR"
@@ -182,7 +198,10 @@ fi
 
 VIDEO="$WORK/video.mp4"
 if [[ -f "$WORK/video.mkv" ]]; then VIDEO="$WORK/video.mkv"; echo ".mkv" > "$PARTS/ext"; else echo ".mp4" > "$PARTS/ext"; fi
-[[ -f "$VIDEO" ]] || { echo "[leech] ERROR: no output file"; exit 1; }
+# sanity: require a valid video file with real content
+if [[ ! -f "$VIDEO" || $(stat -c %s "$VIDEO" 2>/dev/null || echo 0) -lt 52428800 ]]; then
+  echo "[leech] FATAL: no valid video produced (missing or <50MB)"; exit 8
+fi
 
 SIZE=$(stat -c%s "$VIDEO")
 echo "[leech] final size: $SIZE bytes"
