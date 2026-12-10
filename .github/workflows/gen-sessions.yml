@@ -1,0 +1,59 @@
+name: gen-sessions
+on:
+  workflow_dispatch:
+
+jobs:
+  gen:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate bot session strings and store as secrets
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          T1: ${{ secrets.TG_BOT_TOKEN }}
+          T2: ${{ secrets.TG_BOT_TOKEN_2 }}
+          T3: ${{ secrets.TG_BOT_TOKEN_3 }}
+          T4: ${{ secrets.TG_BOT_TOKEN_4 }}
+          T5: ${{ secrets.TG_BOT_TOKEN_5 }}
+          T6: ${{ secrets.TG_BOT_TOKEN_6 }}
+          T7: ${{ secrets.TG_BOT_TOKEN_7 }}
+          T8: ${{ secrets.TG_BOT_TOKEN_8 }}
+          T9: ${{ secrets.TG_BOT_TOKEN_9 }}
+          T10: ${{ secrets.TG_BOT_TOKEN_10 }}
+          T11: ${{ secrets.TG_BOT_TOKEN_11 }}
+          T12: ${{ secrets.TG_BOT_TOKEN_12 }}
+        run: |
+          python3 -m pip install --quiet pyrofork tgcrypto
+          python3 - <<'PYEOF'
+          import asyncio, os, subprocess
+          from pyrogram import Client
+
+          async def main():
+              api_id = int(os.environ["TG_API_ID"])
+              api_hash = os.environ["TG_API_HASH"]
+              for i in range(1, 13):
+                  tok = os.environ.get(f"T{i}", "").strip()
+                  if not tok:
+                      print(f"bot{i}: khong co token, bo qua")
+                      continue
+                  try:
+                      c = Client(f"gen{i}", api_id=api_id, api_hash=api_hash, bot_token=tok, in_memory=True, no_updates=True)
+                      await c.start()
+                      sess = c.export_session_string()
+                      await c.stop()
+                      r = subprocess.run(
+                          ["gh", "secret", "set", f"TG_BOT_SESSION_{i}", "--repo", "thaithingoccam-7821/media-pipeline"],
+                          input=sess.encode(), capture_output=True, timeout=60)
+                      if r.returncode == 0:
+                          print(f"bot{i}: session saved")
+                      else:
+                          print(f"bot{i}: secret write failed: {r.stderr.decode()[:80]}")
+                  except Exception as e:
+                      print(f"bot{i}: FAIL {str(e)[:90]}")
+                  await asyncio.sleep(20)  # tranh flood-wait
+
+          asyncio.run(main())
+          PYEOF
