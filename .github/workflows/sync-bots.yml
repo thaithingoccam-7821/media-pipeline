@@ -1,0 +1,42 @@
+name: sync-bots
+on:
+  workflow_dispatch:
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: push bot tokens to hub
+        env:
+          T1: ${{ secrets.TG_BOT_TOKEN }}
+          T2: ${{ secrets.TG_BOT_TOKEN_2 }}
+          T3: ${{ secrets.TG_BOT_TOKEN_3 }}
+          T4: ${{ secrets.TG_BOT_TOKEN_4 }}
+          T5: ${{ secrets.TG_BOT_TOKEN_5 }}
+          T6: ${{ secrets.TG_BOT_TOKEN_6 }}
+          T7: ${{ secrets.TG_BOT_TOKEN_7 }}
+          T8: ${{ secrets.TG_BOT_TOKEN_8 }}
+          T9: ${{ secrets.TG_BOT_TOKEN_9 }}
+          T10: ${{ secrets.TG_BOT_TOKEN_10 }}
+          T11: ${{ secrets.TG_BOT_TOKEN_11 }}
+          T12: ${{ secrets.TG_BOT_TOKEN_12 }}
+          HUB_KEY: ${{ secrets.VPS_API_KEY }}
+        run: |
+          python3 - <<'PYEOF'
+          import os, json, urllib.request
+          toks = []
+          for i in range(1, 13):
+              t = os.environ.get(f"T{i}", "").strip()
+              if t:
+                  toks.append(t)
+          key = os.environ.get("HUB_KEY", "").strip() or "rGAU27v9M5ZGNZOnlH4uKNES"
+          url = f"https://telecolehub.duckdns.org/pool/bot-tokens?api_key={key}"
+          req = urllib.request.Request(url, data=json.dumps({"tokens": toks}).encode(),
+                                       headers={"content-type": "application/json"}, method="POST")
+          try:
+              with urllib.request.urlopen(req, timeout=30) as r:
+                  print("hub response:", r.read().decode())
+          except Exception as e:
+              print("push failed:", e)
+              raise
+          PYEOF
