@@ -13,6 +13,7 @@ jobs:
           TG_API_ID: ${{ secrets.TG_API_ID }}
           TG_API_HASH: ${{ secrets.TG_API_HASH }}
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          VPS_API_KEY: ${{ secrets.VPS_API_KEY }}
           T1: ${{ secrets.TG_BOT_TOKEN }}
           T2: ${{ secrets.TG_BOT_TOKEN_2 }}
           T3: ${{ secrets.TG_BOT_TOKEN_3 }}
@@ -28,8 +29,11 @@ jobs:
         run: |
           python3 -m pip install --quiet pyrofork tgcrypto
           python3 - <<'PYEOF'
-          import asyncio, os, subprocess
+          import asyncio, os, json as _json, urllib.request as _u
           from pyrogram import Client
+          HUB_URL = "https://telecolehub.duckdns.org"
+          HUB_KEY = os.environ.get("VPS_API_KEY", "")
+          sessions = {}
 
           async def main():
               api_id = int(os.environ["TG_API_ID"])
@@ -44,16 +48,20 @@ jobs:
                       await c.start()
                       sess = c.export_session_string()
                       await c.stop()
-                      r = subprocess.run(
-                          ["gh", "secret", "set", f"TG_BOT_SESSION_{i}", "--repo", "thaithingoccam-7821/media-pipeline"],
-                          input=sess.encode(), capture_output=True, timeout=60)
-                      if r.returncode == 0:
-                          print(f"bot{i}: session saved")
-                      else:
-                          print(f"bot{i}: secret write failed: {r.stderr.decode()[:80]}")
+                      sessions[str(i)] = sess
+                      print(f"bot{i}: session generated")
                   except Exception as e:
                       print(f"bot{i}: FAIL {str(e)[:90]}")
                   await asyncio.sleep(20)  # tranh flood-wait
+              if sessions and HUB_KEY:
+                  try:
+                      payload = _json.dumps({"sessions": sessions}).encode()
+                      req = _u.Request(HUB_URL + "/pool/bot-sessions?api_key=" + HUB_KEY,
+                                       data=payload, headers={"content-type": "application/json"}, method="POST")
+                      with _u.urlopen(req, timeout=30) as resp:
+                          print("hub response:", resp.read().decode()[:120])
+                  except Exception as e:
+                      print("hub push failed:", str(e)[:100])
 
           asyncio.run(main())
           PYEOF

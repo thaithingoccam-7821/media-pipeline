@@ -12,6 +12,7 @@ Env:
 import argparse
 import asyncio
 import os
+import urllib.request
 import re
 import sys
 
@@ -24,6 +25,22 @@ def human(n: float) -> str:
             return f"{n:.1f}{unit}"
         n /= 1024
     return f"{n:.1f}GB"
+
+
+def fetch_bot_sessions() -> dict:
+    """Lay pyrogram session strings tu hub — tranh ImportBotAuthorization flood-wait."""
+    try:
+        hub = os.environ.get("HUB_BASE_URL", "https://telecolehub.duckdns.org").rstrip("/")
+        key = os.environ.get("VPS_API_KEY", "").strip()
+        if not key:
+            return {}
+        req = urllib.request.Request(f"{hub}/pool/bot-sessions?api_key={key}")
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            import json as _j
+            return (_j.loads(resp.read().decode()) or {}).get("sessions") or {}
+    except Exception as e:
+        print(f"[upload] bot sessions fetch failed: {str(e)[:80]}", flush=True)
+        return {}
 
 
 def collect_tokens() -> list:
@@ -115,11 +132,19 @@ async def main() -> int:
     if tokens and len(tokens) > len(args.parts):
         offset = hash(args.parts[0]) % len(tokens)
         use_tokens = [tokens[(offset + i) % len(tokens)] for i in range(len(args.parts))]
+    sessions_map = fetch_bot_sessions()
     clients = []
     if use_tokens:
         for i, tok in enumerate(use_tokens):
-            clients.append(Client(f"leech-bot{i + 1}", api_id=api_id, api_hash=api_hash, bot_token=tok,
-                                  in_memory=True, no_updates=True, sleep_threshold=900))
+            # token list la 1-indexed theo thu tu pool — session key tuong ung index goc
+            tok_idx = tokens.index(tok) + 1
+            sess = sessions_map.get(str(tok_idx), "")
+            if sess:
+                clients.append(Client(f"leech-bot{i + 1}", api_id=api_id, api_hash=api_hash, session_string=sess,
+                                      in_memory=True, no_updates=True, sleep_threshold=900))
+            else:
+                clients.append(Client(f"leech-bot{i + 1}", api_id=api_id, api_hash=api_hash, bot_token=tok,
+                                      in_memory=True, no_updates=True, sleep_threshold=900))
     else:
         clients.append(Client("leech-runner", api_id=api_id, api_hash=api_hash, session_string=session,
                               in_memory=True, no_updates=True, sleep_threshold=900))
