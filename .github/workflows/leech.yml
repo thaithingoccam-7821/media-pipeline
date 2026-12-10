@@ -150,8 +150,16 @@ jobs:
               parts = json.load(open("parts.json"))
           except Exception:
               pass
+          failure_reason = ""
+          for cand in ("failure_reason.txt", "/tmp/failure_reason.txt"):
+              try:
+                  failure_reason = open(cand).read().strip()[:200]
+                  break
+              except Exception:
+                  pass
           payload = {
               "status": os.environ["JOB_STATUS"],
+              "failure_reason": failure_reason,
               "title": """${{ inputs.title }}""",
               "year": """${{ inputs.year }}""",
               "quality": """${{ inputs.quality }}""",

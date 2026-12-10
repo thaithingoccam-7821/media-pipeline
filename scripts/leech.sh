@@ -258,7 +258,9 @@ if [[ -f "$WORK/video.mkv" ]]; then VIDEO="$WORK/video.mkv"; echo ".mkv" > "$PAR
 python3 scripts/progress.py 68 processing 2>/dev/null || true
 # sanity: require a valid video file with real content
 if [[ ! -f "$VIDEO" || $(stat -c %s "$VIDEO" 2>/dev/null || echo 0) -lt 52428800 ]]; then
-  echo "[leech] FATAL: no valid video produced (missing or <50MB)"; exit 8
+  echo "[leech] FATAL: no valid video produced (missing or <50MB)"
+  echo "no valid video produced — link junk hoac expired" > "$GITHUB_WORKSPACE/failure_reason.txt" 2>/dev/null || echo "no valid video produced" > /tmp/failure_reason.txt
+  exit 8
 fi
 
 SIZE=$(stat -c%s "$VIDEO")
