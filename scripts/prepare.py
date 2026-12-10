@@ -28,6 +28,56 @@ def safe_name(title, year, quality, ext, season=None, episode=None):
     return ".".join(parts) + ext
 
 
+def probe_media(path):
+    """ffprobe codec/audio/hdr/duration/bitrate tu file video. Tra ve token cho ten file + caption."""
+    import subprocess
+    out = {"codec_token": "", "audio_token": "", "hdr_token": "", "bitrate_mbps": 0.0, "duration_sec": 0.0}
+    try:
+        raw = subprocess.run(
+            ["ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", path],
+            capture_output=True, text=True, timeout=60,
+        ).stdout
+        data = json.loads(raw or "{}")
+    except Exception:
+        return out
+    streams = data.get("streams") or []
+    fmt = data.get("format") or {}
+    v = next((st for st in streams if st.get("codec_type") == "video"), {})
+    a = next((st for st in streams if st.get("codec_type") == "audio"), {})
+    vcodec = (v.get("codec_name") or "").lower()
+    if vcodec in ("hevc", "h265"):
+        out["codec_token"] = "HEVC"
+    elif vcodec in ("h264", "avc"):
+        out["codec_token"] = "x264"
+    elif vcodec:
+        out["codec_token"] = vcodec.upper()[:8]
+    acodec = (a.get("codec_name") or "").lower()
+    channels = a.get("channels") or 0
+    ch_label = {8: "7.1", 6: "5.1", 2: "2.0", 1: "1.0"}.get(channels, "")
+    a_map = {"eac3": "DDP", "ac3": "DD", "aac": "AAC", "dts": "DTS", "truehd": "TrueHD", "opus": "Opus", "flac": "FLAC"}
+    atok = a_map.get(acodec, acodec.upper()[:6] if acodec else "")
+    if atok and ch_label:
+        atok = f"{atok}{ch_label}"
+    out["audio_token"] = atok
+    pix = (v.get("pix_fmt") or "").lower()
+    side = str(v.get("side_data_list") or "").lower()
+    if "dovi" in side or "dolby" in side:
+        out["hdr_token"] = "DV"
+    elif "hdr10" in side or "smpte2084" in (v.get("color_transfer") or ""):
+        out["hdr_token"] = "HDR10"
+    elif "10" in pix:
+        out["hdr_token"] = "10bit"
+    try:
+        dur = float(fmt.get("duration") or 0)
+        size = float(fmt.get("size") or 0)
+        out["duration_sec"] = dur
+        if dur > 0 and size > 0:
+            out["bitrate_mbps"] = round(size * 8 / dur / 1e6, 1)
+    except Exception:
+        pass
+    return out
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--title", required=True)
@@ -45,7 +95,18 @@ def main() -> int:
     season = int(args.season) if args.season.strip().isdigit() else None
     episode = int(args.episode) if args.episode.strip().isdigit() else None
 
+    # probe media metadata tu file remux de nhung codec/audio/hdr vao ten file
+    probe = probe_media("parts/part_000")
+    codec_tok = probe.get("codec_token", "")
+    audio_tok = probe.get("audio_token", "")
+    hdr_tok = probe.get("hdr_token", "")
+    extra_tokens = ".".join(t for t in (codec_tok, audio_tok, hdr_tok) if t)
+
     filename = safe_name(args.title, args.year or None, args.quality, args.ext, season, episode)
+    if extra_tokens:
+        stem, dot, ext = filename.rpartition(".")
+        # chen token vao truoc extension (sau quality)
+        filename = f"{stem}.{extra_tokens}.{ext}" if dot else filename
 
     lines = [filename]
     if args.media_type == "series" and season and episode:
@@ -60,6 +121,8 @@ def main() -> int:
         ids.append(f"tmdb={args.tmdb_id}")
     if ids:
         lines.append(" ".join(ids))
+    if probe.get("bitrate_mbps"):
+        lines.append(f"bitrate={probe['bitrate_mbps']}Mbps")
     caption = "\n".join(lines)
 
     with open("caption.txt", "w", encoding="utf-8") as f:
