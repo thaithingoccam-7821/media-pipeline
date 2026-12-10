@@ -47,12 +47,14 @@ jobs:
                       c = Client(f"gen{i}", api_id=api_id, api_hash=api_hash, bot_token=tok, in_memory=True, no_updates=True)
                       await c.start()
                       sess = c.export_session_string()
+                      if asyncio.iscoroutine(sess):
+                          sess = await sess
                       await c.stop()
                       sessions[str(i)] = sess
                       print(f"bot{i}: session generated")
                   except Exception as e:
                       print(f"bot{i}: FAIL {str(e)[:90]}")
-                  await asyncio.sleep(20)  # tranh flood-wait
+                  await asyncio.sleep(30)  # tranh flood-wait
               if sessions and HUB_KEY:
                   try:
                       payload = _json.dumps({"sessions": sessions}).encode()
