@@ -41,10 +41,10 @@ on:
         default: ""
       job_id:
         description: "Optional TeleHub ingest job id for webhook correlation"
-      webhook_base:
-        description: "Optional webhook base URL overriding secret"
         required: false
         default: ""
+      webhook_base:
+        description: "Optional webhook base URL overriding secret"
         required: false
         default: ""
       variants:
