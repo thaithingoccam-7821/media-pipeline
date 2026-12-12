@@ -1,56 +1,39 @@
 name: transcode-selftest
-# Builds synthetic sources (4K HDR10 HEVC + TrueHD, heavy 1080p) and runs transcode.py / split.sh / prepare.py
-# on them, without downloading or uploading anything. Use it after changing the encoding scripts.
+# Checks the upload planning on synthetic sources: the original must be uploaded byte for byte, with the
+# right quality label, and split.sh / prepare.py must name the parts. Nothing is downloaded or uploaded.
 on:
   workflow_dispatch:
 jobs:
   selftest:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - name: Install ffmpeg (static, with zscale + libvmaf)
+      - name: Install tools
         run: |
-          bash scripts/install-ffmpeg.sh
-          df -h / /mnt || true
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg jq >/dev/null
       - name: Make synthetic sources
         run: |
-          printf "1\n00:00:01,000 --> 00:00:04,000\nHello\n" > en.srt
-          printf "1\n00:00:01,000 --> 00:00:04,000\nXin chao\n" > vi.srt
-          ffmpeg -hide_banner -loglevel error -y -f lavfi -i testsrc2=s=3840x1600:r=24:d=30 \
-            -f lavfi -i "sine=f=440:d=30" -f lavfi -i "sine=f=660:d=30" -f lavfi -i "sine=f=880:d=30" -i en.srt -i vi.srt \
-            -map 0 -map 1 -map 2 -map 3 -map 4 -map 5 \
-            -c:v libx265 -preset ultrafast -pix_fmt yuv420p10le -b:v 30M \
-            -x265-params "colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:hdr10=1:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1)" \
-            -color_primaries bt2020 -color_trc smpte2084 -colorspace bt2020nc \
-            -c:a:0 truehd -strict -2 -ac:a:0 6 -c:a:1 ac3 -c:a:2 aac -c:s srt \
-            -metadata:s:a:0 language=eng -metadata:s:a:1 language=fre -metadata:s:a:2 language=vie \
-            -metadata:s:s:0 language=eng -metadata:s:s:1 language=vie hdr4k.mkv
-          ffmpeg -hide_banner -loglevel error -y -f lavfi -i testsrc2=s=1920x800:r=24:d=30 -f lavfi -i "sine=f=440:d=30" -i en.srt \
-            -map 0 -map 1 -map 2 -c:v libx264 -preset ultrafast -b:v 20M -c:a truehd -strict -2 -ac 6 -c:s srt \
-            -metadata:s:a:0 language=eng heavy1080.mkv
-          ffprobe -v error -show_entries stream=codec_name,width,height,color_transfer -of compact hdr4k.mkv | head -3
-      - name: 4K HDR -> original + 1080p LITE
+          ffmpeg -hide_banner -loglevel error -y -f lavfi -i testsrc2=s=3840x1600:r=24:d=10 -f lavfi -i "sine=d=10" -f lavfi -i "sine=f=660:d=10" \
+            -map 0 -map 1 -map 2 -c:v libx264 -preset ultrafast -c:a ac3 -metadata:s:a:0 language=eng -metadata:s:a:1 language=fre src4k.mkv
+          ffmpeg -hide_banner -loglevel error -y -f lavfi -i testsrc2=s=1920x1080:r=24:d=10 -f lavfi -i "sine=d=10" \
+            -c:v libx264 -preset ultrafast -b:v 20M -c:a aac src1080.mp4
+      - name: 4K -> original only, untouched, labelled 2160p
         run: |
-          src=$(md5sum < hdr4k.mkv)
-          python3 scripts/transcode.py --input hdr4k.mkv --out-dir v4k --orig-lang en --deadline $(( $(date +%s) + 1800 )) | tee transcode4k.log
-          grep -q "hdr=True" transcode4k.log
-          jq -e 'length == 2 and .[1].kind == "lite"' v4k/plan.json
-          [[ "$(md5sum < "$(jq -r '.[0].file' v4k/plan.json)")" == "$src" ]]  # original uploaded byte for byte
-          trc=$(ffprobe -v error -select_streams v:0 -show_entries stream=color_transfer,color_primaries,color_space -of csv=p=0 v4k/lite.mkv); echo "lite colour: $trc"
-          ffprobe -v error -select_streams v:0 -read_intervals %+#1 -show_entries frame=color_transfer,color_primaries -of csv=p=0 v4k/lite.mkv
-          [[ "$trc" == bt709,bt709,bt709* ]]
-          ffprobe -v error -show_entries stream=index,codec_name,width,height,channels,color_transfer:stream_tags=language,title:stream_disposition=default -of compact v4k/lite.mkv
-      - name: Heavy 1080p -> original only, untouched
+          src=$(md5sum < src4k.mkv)
+          python3 scripts/transcode.py --input src4k.mkv --out-dir v4k
+          jq -e 'length == 1 and .[0].kind == "original" and .[0].quality == "2160p"' v4k/plan.json
+          [[ "$(md5sum < "$(jq -r '.[0].file' v4k/plan.json)")" == "$src" ]]
+      - name: 1080p -> original only, untouched, given label kept
         run: |
-          src=$(md5sum < heavy1080.mkv)
-          python3 scripts/transcode.py --input heavy1080.mkv --out-dir v1080 --orig-lang en | tee t1080.log
-          jq -e 'length == 1 and .[0].kind == "original"' v1080/plan.json
-          ! grep -q "encode:" t1080.log
-          [[ "$(md5sum < "$(jq -r '.[0].file' v1080/plan.json)")" == "$src" ]]  # untouched
+          src=$(md5sum < src1080.mp4)
+          python3 scripts/transcode.py --input src1080.mp4 --out-dir v1080 --quality 1080p
+          jq -e 'length == 1 and .[0].kind == "original" and .[0].quality == "1080p" and (.[0].file | endswith(".mp4"))' v1080/plan.json
+          [[ "$(md5sum < "$(jq -r '.[0].file' v1080/plan.json)")" == "$src" ]]
       - name: Split + caption naming
         run: |
-          bash scripts/split.sh v4k/lite.mkv parts
-          python3 scripts/prepare.py --title "Self Test" --year 2026 --quality "1080p.LITE" --imdb-id tt0000001 --ext "$(cat parts/ext)"
-          cat caption.txt; echo; ls parts/final
-          ls parts/final | grep -q 'Self.Test.2026.1080p.LITE'
+          bash scripts/split.sh v4k/original.mkv parts
+          python3 scripts/prepare.py --title "Self Test" --year 2026 --quality "2160p" --imdb-id tt0000001 --ext "$(cat parts/ext)"
+          cat caption.txt; ls parts/final
+          grep -q "imdb=tt0000001" caption.txt

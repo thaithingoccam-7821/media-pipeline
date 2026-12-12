@@ -48,11 +48,11 @@ on:
         required: false
         default: ""
       variants:
-        description: "auto = 4K gets an extra 1080p LITE copy, everything else is uploaded as is; original = never make a LITE copy"
+        description: "Ignored (kept for compatibility): the original is always uploaded as downloaded"
         required: false
         default: "auto"
       orig_lang:
-        description: "Original language (ISO 639-1, e.g. en) used to pick audio tracks; empty = default track"
+        description: "Ignored (kept for compatibility)"
         required: false
         default: ""
 
@@ -71,7 +71,7 @@ jobs:
         run: |
           echo "JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
-          # work on the bigger temporary disk when the runner has one (4K source + remux + lite copy)
+          # work on the bigger temporary disk when the runner has one (large 4K sources)
           if [ -d /mnt ] && [ "$(df --output=avail -B1G /mnt | tail -1)" -gt "$(df --output=avail -B1G / | tail -1)" ]; then
             sudo mkdir -p /mnt/work && sudo chown "$USER" /mnt/work
             mkdir -p /mnt/work/leech_work /mnt/work/parts /mnt/work/variants
@@ -87,11 +87,6 @@ jobs:
           python3 -m pip install --quiet pyrofork tgcrypto
           ffmpeg -version | head -1
 
-      - name: Install ffmpeg with zscale + libvmaf (for the 1080p LITE copy of 4K sources)
-        if: ${{ inputs.variants != 'original' }}
-        run: |
-          bash scripts/install-ffmpeg.sh
-
       - name: Download
         env:
           INPUT_URL: ${{ inputs.video_url }}
@@ -103,20 +98,11 @@ jobs:
           export PROGRESS_URL="${WEBHOOK_URL/external-complete/external-progress}"
           SKIP_SPLIT=1 bash scripts/leech.sh "$INPUT_URL" video "$INPUT_HEADERS"
 
-      - name: Build versions (original + 1080p LITE for 4K)
+      - name: Plan upload (original as downloaded)
         env:
-          VARIANTS: ${{ inputs.variants }}
-          ORIG_LANG: ${{ inputs.orig_lang }}
           QUALITY: ${{ inputs.quality }}
-          WEBHOOK_URL: ${{ inputs.webhook_base != '' && inputs.webhook_base || secrets.VPS_WEBHOOK_URL }}
-          VPS_API_KEY: ${{ secrets.VPS_API_KEY }}
-          JOB_ID: ${{ inputs.job_id }}
         run: |
-          export PROGRESS_URL="${WEBHOOK_URL/external-complete/external-progress}"
-          # leave ~45 min of the 350-minute job for splitting and uploading
-          python3 scripts/transcode.py --input "$(cat leech_work/source_path)" --out-dir variants \
-            --mode "${VARIANTS:-auto}" --orig-lang "$ORIG_LANG" --quality "$QUALITY" \
-            --deadline $((JOB_STARTED + 305 * 60))
+          python3 scripts/transcode.py --input "$(cat leech_work/source_path)" --out-dir variants --quality "$QUALITY"
 
       - name: Prepare and upload each version
         env:
