@@ -35,7 +35,9 @@ jobs:
           python3 scripts/transcode.py --input hdr4k.mkv --out-dir v4k --orig-lang en --deadline $(( $(date +%s) + 1800 )) | tee transcode4k.log
           grep -q "hdr=True" transcode4k.log
           jq -e 'length == 2 and .[1].kind == "lite"' v4k/plan.json
-          ffprobe -v error -select_streams v:0 -show_entries stream=color_transfer -of csv=p=0 v4k/lite.mkv | grep -qx bt709
+          trc=$(ffprobe -v error -select_streams v:0 -show_entries stream=color_transfer,color_primaries,color_space -of csv=p=0 v4k/lite.mkv); echo "lite colour: $trc"
+          ffprobe -v error -select_streams v:0 -read_intervals %+#1 -show_entries frame=color_transfer,color_primaries -of csv=p=0 v4k/lite.mkv
+          [[ "$trc" == bt709,bt709,bt709* ]]
           ffprobe -v error -show_entries stream=index,codec_name,width,height,channels,color_transfer:stream_tags=language,title:stream_disposition=default -of compact v4k/lite.mkv
       - name: Heavy 1080p -> re-encoded, lossless audio kept
         run: |
