@@ -41,6 +41,10 @@ on:
         default: ""
       job_id:
         description: "Optional TeleHub ingest job id for webhook correlation"
+      webhook_base:
+        description: "Optional webhook base URL overriding secret"
+        required: false
+        default: ""
         required: false
         default: ""
       variants:
@@ -92,7 +96,7 @@ jobs:
         env:
           INPUT_URL: ${{ inputs.video_url }}
           INPUT_HEADERS: ${{ inputs.headers_json }}
-          WEBHOOK_URL: ${{ secrets.VPS_WEBHOOK_URL }}
+          WEBHOOK_URL: ${{ inputs.webhook_base != '' && inputs.webhook_base || secrets.VPS_WEBHOOK_URL }}
           VPS_API_KEY: ${{ secrets.VPS_API_KEY }}
           JOB_ID: ${{ inputs.job_id }}
         run: |
@@ -104,7 +108,7 @@ jobs:
           VARIANTS: ${{ inputs.variants }}
           ORIG_LANG: ${{ inputs.orig_lang }}
           QUALITY: ${{ inputs.quality }}
-          WEBHOOK_URL: ${{ secrets.VPS_WEBHOOK_URL }}
+          WEBHOOK_URL: ${{ inputs.webhook_base != '' && inputs.webhook_base || secrets.VPS_WEBHOOK_URL }}
           VPS_API_KEY: ${{ secrets.VPS_API_KEY }}
           JOB_ID: ${{ inputs.job_id }}
         run: |
@@ -140,7 +144,7 @@ jobs:
           TG_BOT_TOKEN_11: ${{ secrets.TG_BOT_TOKEN_11 }}
           TG_BOT_TOKEN_12: ${{ secrets.TG_BOT_TOKEN_12 }}
           TG_CHANNEL_ID: ${{ secrets.TG_CHANNEL_ID }}
-          WEBHOOK_URL: ${{ secrets.VPS_WEBHOOK_URL }}
+          WEBHOOK_URL: ${{ inputs.webhook_base != '' && inputs.webhook_base || secrets.VPS_WEBHOOK_URL }}
           VPS_API_KEY: ${{ secrets.VPS_API_KEY }}
           JOB_ID: ${{ inputs.job_id }}
         run: |
@@ -174,7 +178,7 @@ jobs:
       - name: Notify VPS webhook
         if: always()
         env:
-          WEBHOOK_URL: ${{ secrets.VPS_WEBHOOK_URL }}
+          WEBHOOK_URL: ${{ inputs.webhook_base != '' && inputs.webhook_base || secrets.VPS_WEBHOOK_URL }}
           VPS_API_KEY: ${{ secrets.VPS_API_KEY }}
           JOB_STATUS: ${{ job.status }}
         run: |
