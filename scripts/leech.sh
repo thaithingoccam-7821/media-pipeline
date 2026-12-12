@@ -13,8 +13,9 @@ HEADERS_JSON="${3:-}"
 
 WORK="$(pwd)/leech_work"
 PARTS="$(pwd)/parts"
-rm -rf "$WORK" "$PARTS"
+# clear contents (not the directories themselves: they may be symlinks to a bigger disk)
 mkdir -p "$WORK" "$PARTS"
+find "$WORK" "$PARTS" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true
 
 # background progress reporter: maps download progress into 10-66%
 if [[ -n "${PROGRESS_URL:-}" && -n "${JOB_ID:-}" ]]; then
@@ -33,7 +34,7 @@ if [[ -n "${PROGRESS_URL:-}" && -n "${JOB_ID:-}" ]]; then
         if (( exp > 0 && cur > 0 )); then frac=$(python3 -c "print(min(0.99, $cur/$exp))"); fi
       fi
       if [[ -n "$frac" ]]; then
-        pct=$(python3 -c "print(int(10 + 56*$frac))")
+        pct=$(python3 -c "print(int(10 + 40*$frac))")
         python3 scripts/progress.py "$pct" downloading || true
       fi
     done
@@ -266,23 +267,12 @@ fi
 SIZE=$(stat -c%s "$VIDEO")
 echo "[leech] final size: $SIZE bytes"
 
-LIMIT=$((1900 * 1024 * 1024))
-if (( SIZE > LIMIT )); then
-  echo "[leech] progressive split into ${LIMIT}-byte parts (frees disk as it goes)"
-  total=$SIZE; off=0; i=0
-  while (( off < total )); do
-    chunk=$(( total - off < LIMIT ? total - off : LIMIT ))
-    printf -v pname "%s/part_%03d" "$PARTS" "$i"
-    dd if="$VIDEO" of="$pname" bs=8M iflag=skip_bytes,count_bytes skip=$off count=$chunk status=none
-    fallocate --punch-hole --keep-size --offset 0 --length $((off + chunk)) "$VIDEO" 2>/dev/null || true
-    off=$((off + chunk)); i=$((i+1))
-  done
-  rm -f "$VIDEO"
-else
-  mv "$VIDEO" "$PARTS/part_000"
+# SKIP_SPLIT=1: leave the whole file for scripts/transcode.py and record its path.
+if [[ "${SKIP_SPLIT:-0}" == "1" ]]; then
+  echo "$VIDEO" > "$WORK/source_path"
+  echo "[leech] source kept for transcoding: $VIDEO"
+  exit 0
 fi
 
-COUNT=$(ls "$PARTS"/part_[0-9]* 2>/dev/null | wc -l)
-echo "$COUNT" > "$PARTS/count"
-echo "[leech] parts: $COUNT, container: $(cat "$PARTS/ext")"
+bash scripts/split.sh "$VIDEO" "$PARTS"
 ls -la "$PARTS"
