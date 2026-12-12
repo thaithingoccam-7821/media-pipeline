@@ -4,7 +4,8 @@
 Policy (TeleHub): one version only, the original exactly as downloaded (no re-encode, no remux, no track
 changes, whatever the resolution). The quality label comes from --quality, else from the video size.
 
-Writes <out-dir>/plan.json: [{"file", "kind", "quality", "size"}].
+Writes <out-dir>/plan.json: [{"file", "kind", "quality", "size", "duration", "audio", "subs"}]
+(audio / subs = track languages in file order, e.g. "eng,vie"; read here because the whole file is still in one piece).
 
 Usage:
   transcode.py --input leech_work/video.mkv --out-dir variants [--quality 2160p]
@@ -13,6 +14,7 @@ Usage:
 import argparse
 import json
 import os
+import re
 import subprocess
 
 
@@ -20,11 +22,24 @@ def log(*a):
     print("[transcode]", *a, flush=True)
 
 
-def video_size(path):
-    out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
+def probe(path):
+    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries",
+                          "stream=codec_type,width,height,disposition:stream_tags=language:format=duration",
                           "-of", "json", path], capture_output=True, text=True).stdout
-    s = (json.loads(out or "{}").get("streams") or [{}])[0]
-    return int(s.get("width") or 0), int(s.get("height") or 0)
+    d = json.loads(out or "{}")
+    streams = d.get("streams") or []
+    v = next((s for s in streams if s.get("codec_type") == "video" and not (s.get("disposition") or {}).get("attached_pic")), {})
+
+    def langs(kind):
+        seen = []
+        for s in streams:
+            lang = ((s.get("tags") or {}).get("language") or "").strip().lower()
+            if s.get("codec_type") == kind and re.fullmatch(r"[a-z]{2,3}", lang) and lang not in ("und", "zxx") and lang not in seen:
+                seen.append(lang)
+        return ",".join(seen)
+
+    return {"width": int(v.get("width") or 0), "height": int(v.get("height") or 0),
+            "duration": float((d.get("format") or {}).get("duration") or 0), "audio": langs("audio"), "subs": langs("subtitle")}
 
 
 def quality_label(w, h):
@@ -49,12 +64,15 @@ def main():
     args = ap.parse_args()
     os.makedirs(args.out_dir, exist_ok=True)
 
-    w, h = video_size(args.input)
+    info = probe(args.input)
+    w, h = info["width"], info["height"]
     label = args.quality or quality_label(w, h)
     out = os.path.join(args.out_dir, "original" + (os.path.splitext(args.input)[1].lower() or ".mp4"))
     os.replace(args.input, out)
-    plan = [{"file": out, "kind": "original", "quality": label, "size": os.path.getsize(out)}]
-    log(f"source {w}x{h}, uploading the original as is ({plan[0]['size'] / 1024 ** 3:.2f} GB, {label})")
+    plan = [{"file": out, "kind": "original", "quality": label, "size": os.path.getsize(out),
+             "duration": info["duration"], "audio": info["audio"], "subs": info["subs"]}]
+    log(f"source {w}x{h}, uploading the original as is ({plan[0]['size'] / 1024 ** 3:.2f} GB, {label}), "
+        f"audio [{info['audio'] or '?'}] subs [{info['subs'] or '-'}]")
     with open(os.path.join(args.out_dir, "plan.json"), "w") as f:
         json.dump(plan, f)
     log("plan:", json.dumps(plan))

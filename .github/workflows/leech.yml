@@ -154,7 +154,10 @@ jobs:
               --title "$TITLE" --year "$YEAR" --quality "$quality" \
               --imdb-id "$IMDB" --tmdb-id "$TMDB" --media-type "$MTYPE" \
               --season "$SEASON" --episode "$EPISODE" --episode-title "$EPTITLE" \
-              --ext "$(cat parts/ext)"
+              --ext "$(cat parts/ext)" \
+              --audio-langs "$(jq -r ".[$i].audio // \"\"" variants/plan.json)" \
+              --sub-langs "$(jq -r ".[$i].subs // \"\"" variants/plan.json)" \
+              --duration "$(jq -r ".[$i].duration // 0" variants/plan.json)"
             echo "--- caption:"; cat caption.txt; echo
             PARTS_JSON=parts_$i.json python3 scripts/upload.py --channel "$TG_CHANNEL_ID" --caption-file caption.txt parts/final/*
             jq -s '.[0] + .[1]' all_parts.json "parts_$i.json" > tmp.json && mv tmp.json all_parts.json

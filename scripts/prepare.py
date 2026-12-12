@@ -90,6 +90,9 @@ def main() -> int:
     ap.add_argument("--episode", default="")
     ap.add_argument("--episode-title", default="")
     ap.add_argument("--ext", default=".mp4")
+    ap.add_argument("--audio-langs", default="", help="audio track languages, e.g. eng,vie (caption audio=...)")
+    ap.add_argument("--sub-langs", default="", help="subtitle languages, e.g. vie,eng (caption subs=...)")
+    ap.add_argument("--duration", type=float, default=0, help="duration of the whole file in seconds")
     args = ap.parse_args()
 
     season = int(args.season) if args.season.strip().isdigit() else None
@@ -121,8 +124,15 @@ def main() -> int:
         ids.append(f"tmdb={args.tmdb_id}")
     if ids:
         lines.append(" ".join(ids))
-    if probe.get("bitrate_mbps"):
-        lines.append(f"bitrate={probe['bitrate_mbps']}Mbps")
+    langs = " ".join(f"{k}={v}" for k, v in (("audio", args.audio_langs.strip()), ("subs", args.sub_langs.strip()))
+                     if re.fullmatch(r"[a-z]{2,3}(,[a-z]{2,3})*", v))
+    if langs:
+        lines.append(langs)
+    # bitrate of the whole file (all parts), not of part_000 alone
+    total = sum(os.path.getsize(os.path.join("parts", f)) for f in os.listdir("parts") if re.fullmatch(r"part_\d+", f))
+    duration = args.duration or probe.get("duration_sec") or 0
+    if duration > 0 and total > 0:
+        lines.append(f"bitrate={round(total * 8 / duration / 1e6, 1)}Mbps")
     caption = "\n".join(lines)
 
     with open("caption.txt", "w", encoding="utf-8") as f:
