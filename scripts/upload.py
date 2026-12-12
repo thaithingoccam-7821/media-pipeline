@@ -72,8 +72,11 @@ def report_upload_progress(cur_extra: int = 0) -> None:
 
 async def fast_save_file(app: Client, path: str, progress) -> "raw.types.InputFileBig":
     """Uploads every 512 KB part of `path` over several connections; each part is retried, so a part that
-    keeps failing fails the whole file (pyrofork only logs it and returns a broken file)."""
+    keeps failing fails the whole file (pyrofork only logs it and returns a broken file).
+    Telegram answers too many parallel SaveBigFilePart calls with FLOOD_WAIT: then every worker pauses for the
+    requested time and the number of parallel requests shrinks (x3/4), growing back by one after 32 clean parts."""
     size = os.path.getsize(path)
+    name = os.path.basename(path)
     total_parts = math.ceil(size / PART)
     file_id = app.rnd_id()
     dc_id, auth_key, test_mode = await app.storage.dc_id(), await app.storage.auth_key(), await app.storage.test_mode()
@@ -84,42 +87,71 @@ async def fast_save_file(app: Client, path: str, progress) -> "raw.types.InputFi
     queue: asyncio.Queue = asyncio.Queue()
     for i in range(total_parts):
         queue.put_nowait(i)
+    slots = conns * max(1, INFLIGHT)
+    st = {"limit": slots, "pause_until": 0.0, "shrunk_at": 0.0, "clean": 0, "floods": 0, "logged": 0.0}
     done = [0]
     failure: list = []
 
-    async def worker(session: Session):
+    def on_flood(seconds: int):
+        now = time.monotonic()
+        st["floods"] += 1
+        st["clean"] = 0
+        st["pause_until"] = max(st["pause_until"], now + seconds)
+        if now - st["shrunk_at"] > seconds + 1:  # one shrink per flood burst
+            st["shrunk_at"] = now
+            st["limit"] = max(2, st["limit"] * 3 // 4)
+        if now - st["logged"] > 30:
+            st["logged"] = now
+            print(f"[upload] {name}: Telegram FLOOD_WAIT {seconds}s, parallel requests -> {st['limit']}", flush=True)
+
+    async def worker(slot: int):
+        session = sessions[slot % conns]
         while not failure:
+            if slot >= st["limit"]:
+                if queue.empty():
+                    return
+                await asyncio.sleep(0.5)
+                continue
             try:
                 i = queue.get_nowait()
             except asyncio.QueueEmpty:
                 return
             data = os.pread(fd, PART, i * PART)
             rpc = raw.functions.upload.SaveBigFilePart(file_id=file_id, file_part=i, file_total_parts=total_parts, bytes=data)
-            for attempt in range(PART_RETRIES):
+            errors = 0
+            while True:
+                wait = st["pause_until"] - time.monotonic()
+                if wait > 0:
+                    await asyncio.sleep(wait)
                 try:
-                    if await session.invoke(rpc, timeout=60):
+                    if await session.invoke(rpc, timeout=60, sleep_threshold=0):
                         break
+                    raise RuntimeError("not acknowledged")
                 except FloodWait as e:
-                    await asyncio.sleep(e.value + 1)
+                    on_flood(int(e.value or 1))
                 except Exception as e:
-                    if attempt == PART_RETRIES - 1:
+                    errors += 1
+                    if errors >= PART_RETRIES:
                         failure.append(f"part {i}: {str(e)[:100]}")
                         return
-                    await asyncio.sleep(1 + attempt * 2)
-            else:
-                failure.append(f"part {i}: not acknowledged")
-                return
+                    await asyncio.sleep(1 + errors * 2)
             done[0] += len(data)
             progress(done[0], size)
+            st["clean"] += 1
+            if st["clean"] >= 32 and st["limit"] < slots:
+                st["clean"] = 0
+                st["limit"] += 1
 
     try:
-        await asyncio.gather(*(worker(s) for s in sessions for _ in range(max(1, INFLIGHT))))
+        await asyncio.gather(*(worker(k) for k in range(slots)))
     finally:
         os.close(fd)
         await asyncio.gather(*(s.stop() for s in sessions), return_exceptions=True)
+    if st["floods"]:
+        print(f"[upload] {name}: {st['floods']} FLOOD_WAIT(s), ended at {st['limit']} parallel requests", flush=True)
     if failure:
         raise RuntimeError(f"upload failed: {failure[0]}")
-    return raw.types.InputFileBig(id=file_id, parts=total_parts, name=os.path.basename(path))
+    return raw.types.InputFileBig(id=file_id, parts=total_parts, name=name)
 
 
 async def send_uploaded(app: Client, channel: int, file, name: str, caption: str) -> int:
