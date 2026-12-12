@@ -24,7 +24,7 @@ from pyrogram.session import Session
 # Parallel upload of one file: CONNECTIONS media sessions x INFLIGHT requests each, 512 KB parts
 # (pyrofork's save_file uses a single connection with 4 requests, ~2.5-3 MB/s per file from GitHub runners).
 PART = 512 * 1024
-CONNECTIONS = int(os.environ.get("UPLOAD_CONNECTIONS", "8"))
+CONNECTIONS = int(os.environ.get("UPLOAD_CONNECTIONS", "4"))
 INFLIGHT = int(os.environ.get("UPLOAD_INFLIGHT", "4"))
 PART_RETRIES = 6
 
