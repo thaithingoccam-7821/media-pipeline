@@ -48,7 +48,7 @@ on:
         required: false
         default: ""
       variants:
-        description: "auto = 4K gets an extra 1080p LITE copy, heavy 1080p is re-encoded; original = upload as downloaded"
+        description: "auto = 4K gets an extra 1080p LITE copy, everything else is uploaded as is; original = never make a LITE copy"
         required: false
         default: "auto"
       orig_lang:
@@ -87,7 +87,7 @@ jobs:
           python3 -m pip install --quiet pyrofork tgcrypto
           ffmpeg -version | head -1
 
-      - name: Install ffmpeg with zscale + libvmaf (for the LITE / re-encoded versions)
+      - name: Install ffmpeg with zscale + libvmaf (for the 1080p LITE copy of 4K sources)
         if: ${{ inputs.variants != 'original' }}
         run: |
           bash scripts/install-ffmpeg.sh
@@ -103,7 +103,7 @@ jobs:
           export PROGRESS_URL="${WEBHOOK_URL/external-complete/external-progress}"
           SKIP_SPLIT=1 bash scripts/leech.sh "$INPUT_URL" video "$INPUT_HEADERS"
 
-      - name: Build versions (original / 1080p LITE / re-encoded 1080p)
+      - name: Build versions (original + 1080p LITE for 4K)
         env:
           VARIANTS: ${{ inputs.variants }}
           ORIG_LANG: ${{ inputs.orig_lang }}

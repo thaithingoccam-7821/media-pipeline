@@ -32,18 +32,22 @@ jobs:
           ffprobe -v error -show_entries stream=codec_name,width,height,color_transfer -of compact hdr4k.mkv | head -3
       - name: 4K HDR -> original + 1080p LITE
         run: |
+          src=$(md5sum < hdr4k.mkv)
           python3 scripts/transcode.py --input hdr4k.mkv --out-dir v4k --orig-lang en --deadline $(( $(date +%s) + 1800 )) | tee transcode4k.log
           grep -q "hdr=True" transcode4k.log
           jq -e 'length == 2 and .[1].kind == "lite"' v4k/plan.json
+          [[ "$(md5sum < "$(jq -r '.[0].file' v4k/plan.json)")" == "$src" ]]  # original uploaded byte for byte
           trc=$(ffprobe -v error -select_streams v:0 -show_entries stream=color_transfer,color_primaries,color_space -of csv=p=0 v4k/lite.mkv); echo "lite colour: $trc"
           ffprobe -v error -select_streams v:0 -read_intervals %+#1 -show_entries frame=color_transfer,color_primaries -of csv=p=0 v4k/lite.mkv
           [[ "$trc" == bt709,bt709,bt709* ]]
           ffprobe -v error -show_entries stream=index,codec_name,width,height,channels,color_transfer:stream_tags=language,title:stream_disposition=default -of compact v4k/lite.mkv
-      - name: Heavy 1080p -> re-encoded, lossless audio kept
+      - name: Heavy 1080p -> original only, untouched
         run: |
-          python3 scripts/transcode.py --input heavy1080.mkv --out-dir v1080 --orig-lang en
-          jq -e '.[0].kind == "replaced"' v1080/plan.json
-          ffprobe -v error -show_entries stream=codec_name,channels:stream_disposition=default -of compact v1080/replaced.mkv | grep truehd
+          src=$(md5sum < heavy1080.mkv)
+          python3 scripts/transcode.py --input heavy1080.mkv --out-dir v1080 --orig-lang en | tee t1080.log
+          jq -e 'length == 1 and .[0].kind == "original"' v1080/plan.json
+          ! grep -q "encode:" t1080.log
+          [[ "$(md5sum < "$(jq -r '.[0].file' v1080/plan.json)")" == "$src" ]]  # untouched
       - name: Split + caption naming
         run: |
           bash scripts/split.sh v4k/lite.mkv parts

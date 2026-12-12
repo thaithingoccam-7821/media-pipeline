@@ -4,11 +4,9 @@
 Policy (TeleHub):
   * 4K source             -> "original" (video untouched) + "lite" 1080p H.264 (HDR tone-mapped to SDR),
                              lite audio = E-AC3 5.1 + AAC stereo.
-  * 1080p, video > ~8Mbps -> "replaced": re-encoded 1080p H.264, lossless audio kept + AAC stereo.
-                             Falls back to the original if the encode is not good or small enough.
-  * anything else         -> "original" only.
-  Every output keeps only the original-language and Vietnamese audio tracks, keeps all subtitles, and
-  gets an AAC stereo track flagged default so devices that cannot decode TrueHD/DTS-HD still have sound.
+  * anything else         -> "original" only (video never re-encoded, whatever its size or bitrate).
+  The original is uploaded exactly as downloaded (no track changes). The lite copy keeps the original-language
+  and Vietnamese audio, all subtitles, and an AAC stereo track flagged default.
   An encode is kept only if its sampled VMAF >= VMAF_MIN (default 95) and it is >= 20% smaller.
 
 Usage:
@@ -27,7 +25,6 @@ import time
 
 VMAF_MIN = float(os.environ.get("VMAF_MIN", "95"))
 MIN_SAVING = 0.20
-HIGH_BITRATE_KBPS = 8000
 LOSSLESS = {"truehd", "dts", "flac", "alac", "mlp"} | {f"pcm_{x}" for x in ("s16le", "s24le", "s32le", "bluray", "dvd")}
 COMPATIBLE_AUDIO = {"aac", "ac3", "eac3", "mp3"}
 ISO1_TO_3 = {
@@ -232,36 +229,10 @@ def container_args(out_ext):
     return ["-movflags", "+faststart"] if out_ext == ".mp4" else ["-cues_to_front", "1"]
 
 
-def needs_remux(info, kept):
-    dropped = len(info["audio"]) - len(kept)
-    primary = kept[0] if kept else None
-    add_aac = primary is not None and (primary.get("codec_name") or "").lower() not in COMPATIBLE_AUDIO
-    return dropped > 0 or add_aac
-
-
-def build_original(info, kept, out_dir):
-    """Original video untouched; only the track selection changes (and an AAC fallback is added)."""
+def build_original(info, out_dir):
+    """The source file as downloaded: no remux, no track changes."""
     out = os.path.join(out_dir, "original" + info["ext"])
-    if not needs_remux(info, kept):
-        log("original: no track change needed, using the source as is")
-        os.replace(info["path"], out)
-        return out
-    free = shutil.disk_usage(out_dir).free
-    if free < info["size"] * 1.05 + 2 * 1024 ** 3:
-        log(f"original: not enough disk to remux ({free / 1024 ** 3:.1f} GB free), keeping the source as is")
-        os.replace(info["path"], out)
-        return out
-    amaps, acodecs = audio_out_args(info, kept, "copy")
-    smaps, scodecs = sub_args(info, info["ext"])
-    ok = run_ffmpeg(["-i", info["path"], "-map", f"0:{info['vindex']}", *amaps, *smaps, "-c:v", "copy", *acodecs, *scodecs,
-                     "-map_metadata", "0", *container_args(info["ext"]), out], info["duration"], "processing", 50, 52)
-    if not ok:
-        log("original: remux failed, keeping the source as is")
-        if os.path.exists(out):
-            os.remove(out)
-        os.replace(info["path"], out)
-        return out
-    os.remove(info["path"])
+    os.replace(info["path"], out)
     return out
 
 
@@ -364,22 +335,18 @@ def main():
     os.makedirs(args.out_dir, exist_ok=True)
 
     info = analyse(args.input)
-    kept = pick_audio(info, args.orig_lang.strip().lower())
     log(f"source {info['width']}x{info['height']} {info['vcodec']} {info['vkbps'] / 1000:.1f} Mbps "
         f"hdr={info['hdr']} dv={info['dv_profile']} {info['duration'] / 60:.0f} min {info['size'] / 1024 ** 3:.2f} GB")
-    log("audio kept:", [f"{a['index']}:{lang_of(a)}:{a.get('codec_name')}:{a.get('channels')}ch" for a in kept],
-        "dropped:", [f"{a['index']}:{lang_of(a)}" for a in info["audio"] if a not in kept])
 
     is4k = info["width"] >= 2600 or info["height"] >= 1500
-    is1080 = not is4k and (info["width"] >= 1700 or info["height"] >= 760)
     label = args.quality or quality_label(info["height"], info["width"], "")
     plan = []
     deadline = args.deadline or None
 
     if args.mode == "original":
-        plan.append({"file": build_original(info, kept, args.out_dir), "kind": "original", "quality": label})
+        plan.append({"file": build_original(info, args.out_dir), "kind": "original", "quality": label})
     elif is4k:
-        original = build_original(info, kept, args.out_dir)
+        original = build_original(info, args.out_dir)
         plan.append({"file": original, "kind": "original", "quality": label})
         if info["dv_profile"] == 5:
             log("lite: skipped (Dolby Vision profile 5 has no HDR10 base layer to tone-map)")
@@ -387,23 +354,15 @@ def main():
             src_info = analyse(original)
             src_info["hdr"] = info["hdr"]
             kept2 = pick_audio(src_info, args.orig_lang.strip().lower())
+            log("lite audio:", [f"{a['index']}:{lang_of(a)}:{a.get('codec_name')}:{a.get('channels')}ch" for a in kept2])
             lite, score = try_encode(src_info, original, os.path.join(args.out_dir, "lite.mkv"), kept2, "lite",
                                      deadline, os.path.getsize(original), 52, 69)
             if lite:
                 plan.append({"file": lite, "kind": "lite", "quality": "1080p.LITE", "vmaf": score})
             else:
                 log(f"lite: dropped ({score})")
-    elif is1080 and info["vkbps"] > HIGH_BITRATE_KBPS:
-        out, score = try_encode(info, info["path"], os.path.join(args.out_dir, "replaced.mkv"), kept, "copy",
-                                deadline, info["size"], 50, 69)
-        if out:
-            os.remove(info["path"])
-            plan.append({"file": out, "kind": "replaced", "quality": "1080p", "vmaf": score})
-        else:
-            log(f"replace: keeping the original ({score})")
-            plan.append({"file": build_original(info, kept, args.out_dir), "kind": "original", "quality": label})
     else:
-        plan.append({"file": build_original(info, kept, args.out_dir), "kind": "original", "quality": label})
+        plan.append({"file": build_original(info, args.out_dir), "kind": "original", "quality": label})
 
     for p in plan:
         p["size"] = os.path.getsize(p["file"])
