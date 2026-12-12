@@ -79,11 +79,16 @@ jobs:
           fi
           df -h / /mnt 2>/dev/null || df -h /
 
+      - name: Cache pip packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ runner.os }}-pyrofork-tgcrypto-v1
+
       - name: Install tools
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg aria2 jq >/dev/null
-          python3 -m pip install --quiet --upgrade pip
           python3 -m pip install --quiet pyrofork tgcrypto
           ffmpeg -version | head -1
 

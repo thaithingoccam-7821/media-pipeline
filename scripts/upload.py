@@ -11,12 +11,22 @@ Env:
 """
 import argparse
 import asyncio
+import math
 import os
-import urllib.request
 import re
 import sys
+import time
 
-from pyrogram import Client
+from pyrogram import Client, raw
+from pyrogram.errors import FloodWait
+from pyrogram.session import Session
+
+# Parallel upload of one file: CONNECTIONS media sessions x INFLIGHT requests each, 512 KB parts
+# (pyrofork's save_file uses a single connection with 4 requests, ~2.5-3 MB/s per file from GitHub runners).
+PART = 512 * 1024
+CONNECTIONS = int(os.environ.get("UPLOAD_CONNECTIONS", "8"))
+INFLIGHT = int(os.environ.get("UPLOAD_INFLIGHT", "4"))
+PART_RETRIES = 6
 
 
 def human(n: float) -> str:
@@ -25,22 +35,6 @@ def human(n: float) -> str:
             return f"{n:.1f}{unit}"
         n /= 1024
     return f"{n:.1f}GB"
-
-
-def fetch_bot_sessions() -> dict:
-    """Lay pyrogram session strings tu hub — tranh ImportBotAuthorization flood-wait."""
-    try:
-        hub = os.environ.get("HUB_BASE_URL", "https://telecolehub.duckdns.org").rstrip("/")
-        key = os.environ.get("VPS_API_KEY", "").strip()
-        if not key:
-            return {}
-        req = urllib.request.Request(f"{hub}/pool/bot-sessions?api_key={key}")
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            import json as _j
-            return (_j.loads(resp.read().decode()) or {}).get("sessions") or {}
-    except Exception as e:
-        print(f"[upload] bot sessions fetch failed: {str(e)[:80]}", flush=True)
-        return {}
 
 
 def collect_tokens() -> list:
@@ -76,11 +70,80 @@ def report_upload_progress(cur_extra: int = 0) -> None:
     os.system(f"python3 scripts/progress.py {pct} uploading >/dev/null 2>&1 &")
 
 
+async def fast_save_file(app: Client, path: str, progress) -> "raw.types.InputFileBig":
+    """Uploads every 512 KB part of `path` over several connections; each part is retried, so a part that
+    keeps failing fails the whole file (pyrofork only logs it and returns a broken file)."""
+    size = os.path.getsize(path)
+    total_parts = math.ceil(size / PART)
+    file_id = app.rnd_id()
+    dc_id, auth_key, test_mode = await app.storage.dc_id(), await app.storage.auth_key(), await app.storage.test_mode()
+    conns = max(1, min(CONNECTIONS, math.ceil(total_parts / 32)))  # small files: fewer connections to open
+    sessions = [Session(app, dc_id, auth_key, test_mode, is_media=True) for _ in range(conns)]
+    await asyncio.gather(*(s.start() for s in sessions))
+    fd = os.open(path, os.O_RDONLY)
+    queue: asyncio.Queue = asyncio.Queue()
+    for i in range(total_parts):
+        queue.put_nowait(i)
+    done = [0]
+    failure: list = []
+
+    async def worker(session: Session):
+        while not failure:
+            try:
+                i = queue.get_nowait()
+            except asyncio.QueueEmpty:
+                return
+            data = os.pread(fd, PART, i * PART)
+            rpc = raw.functions.upload.SaveBigFilePart(file_id=file_id, file_part=i, file_total_parts=total_parts, bytes=data)
+            for attempt in range(PART_RETRIES):
+                try:
+                    if await session.invoke(rpc, timeout=60):
+                        break
+                except FloodWait as e:
+                    await asyncio.sleep(e.value + 1)
+                except Exception as e:
+                    if attempt == PART_RETRIES - 1:
+                        failure.append(f"part {i}: {str(e)[:100]}")
+                        return
+                    await asyncio.sleep(1 + attempt * 2)
+            else:
+                failure.append(f"part {i}: not acknowledged")
+                return
+            done[0] += len(data)
+            progress(done[0], size)
+
+    try:
+        await asyncio.gather(*(worker(s) for s in sessions for _ in range(max(1, INFLIGHT))))
+    finally:
+        os.close(fd)
+        await asyncio.gather(*(s.stop() for s in sessions), return_exceptions=True)
+    if failure:
+        raise RuntimeError(f"upload failed: {failure[0]}")
+    return raw.types.InputFileBig(id=file_id, parts=total_parts, name=os.path.basename(path))
+
+
+async def send_uploaded(app: Client, channel: int, file, name: str, caption: str) -> int:
+    random_id = app.rnd_id()
+    r = await app.invoke(raw.functions.messages.SendMedia(
+        peer=await app.resolve_peer(channel),
+        media=raw.types.InputMediaUploadedDocument(
+            file=file, mime_type="application/octet-stream", force_file=True,
+            attributes=[raw.types.DocumentAttributeFilename(file_name=name)]),
+        message=caption, random_id=random_id))
+    for u in getattr(r, "updates", []):
+        if isinstance(u, raw.types.UpdateMessageID) and u.random_id == random_id:
+            return u.id
+    for u in getattr(r, "updates", []):
+        if isinstance(u, (raw.types.UpdateNewChannelMessage, raw.types.UpdateNewMessage)):
+            return u.message.id
+    raise RuntimeError("sent, but no message id in the response")
+
+
 async def upload_part(app: Client, channel: int, path: str, caption: str, bot_idx: int) -> dict:
     size = os.path.getsize(path)
     name = os.path.basename(path)
     print(f"[upload] start {name} ({human(size)}) bot{bot_idx + 1}", flush=True)
-    import time
+    t0 = time.time()
     last_log = [0.0]
     part_base = [0]
 
@@ -95,16 +158,14 @@ async def upload_part(app: Client, channel: int, path: str, caption: str, bot_id
             part_base[0] = total
             report_upload_progress(0)
 
-    msg = await app.send_document(
-        channel,
-        path,
-        caption=caption,
-        file_name=name,
-        force_document=True,
-        progress=progress,
-    )
-    print(f"[upload] done {name} -> message_id={msg.id} (bot{bot_idx + 1})", flush=True)
-    return {"part": name, "message_id": msg.id, "size": size}
+    if size > 10 * 1024 * 1024:
+        msg_id = await send_uploaded(app, channel, await fast_save_file(app, path, progress), name, caption)
+    else:
+        msg_id = (await app.send_document(channel, path, caption=caption, file_name=name, force_document=True,
+                                          parse_mode=None, progress=progress)).id
+    took = max(time.time() - t0, 0.001)
+    print(f"[upload] done {name} -> message_id={msg_id} (bot{bot_idx + 1}) {human(size / took)}/s", flush=True)
+    return {"part": name, "message_id": msg_id, "size": size}
 
 
 async def main() -> int:
@@ -132,19 +193,11 @@ async def main() -> int:
     if tokens and len(tokens) > len(args.parts):
         offset = hash(args.parts[0]) % len(tokens)
         use_tokens = [tokens[(offset + i) % len(tokens)] for i in range(len(args.parts))]
-    sessions_map = fetch_bot_sessions()
     clients = []
     if use_tokens:
         for i, tok in enumerate(use_tokens):
-            # token list la 1-indexed theo thu tu pool — session key tuong ung index goc
-            tok_idx = tokens.index(tok) + 1
-            sess = sessions_map.get(str(tok_idx), "")
-            if sess:
-                clients.append(Client(f"leech-bot{i + 1}", api_id=api_id, api_hash=api_hash, session_string=sess,
-                                      in_memory=True, no_updates=True, sleep_threshold=900))
-            else:
-                clients.append(Client(f"leech-bot{i + 1}", api_id=api_id, api_hash=api_hash, bot_token=tok,
-                                      in_memory=True, no_updates=True, sleep_threshold=900))
+            clients.append(Client(f"leech-bot{i + 1}", api_id=api_id, api_hash=api_hash, bot_token=tok,
+                                  in_memory=True, no_updates=True, sleep_threshold=900))
     else:
         clients.append(Client("leech-runner", api_id=api_id, api_hash=api_hash, session_string=session,
                               in_memory=True, no_updates=True, sleep_threshold=900))
@@ -182,8 +235,8 @@ async def main() -> int:
         print("[upload] FATAL: no bot could authorize", flush=True)
         return 3
     try:
-        # concurrent upload, bounded by number of bots * 2 (each bot can handle 2 parallel parts)
-        sem = asyncio.Semaphore(max(2, len(clients) * 2))
+        # one part per bot at a time: each part already uses CONNECTIONS x INFLIGHT parallel requests
+        sem = asyncio.Semaphore(max(1, len(clients)))
 
         async def bounded(idx, path):
             async with sem:
