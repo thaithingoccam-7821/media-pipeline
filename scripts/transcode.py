@@ -38,7 +38,8 @@ ISO1_TO_3 = {
 }
 LANG_ALIASES = {"fra": "fre", "deu": "ger", "zho": "chi", "ces": "cze", "nld": "dut", "ell": "gre", "fas": "per", "msa": "may"}
 
-X264 = ["-c:v", "libx264", "-tune", "film", "-maxrate", "8M", "-bufsize", "16M",
+# Output is always SDR BT.709 (tagged explicitly so players never treat a tone-mapped copy as HDR).
+X264 = ["-c:v", "libx264", "-tune", "film", "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-maxrate", "8M", "-bufsize", "16M",
         "-profile:v", "high", "-level", "4.1", "-g", "96", "-keyint_min", "24", "-pix_fmt", "yuv420p",
         "-x264-params", "aq-mode=3:ref=4:bframes=5:deblock=-1,-1"]
 
@@ -57,6 +58,19 @@ def probe(path):
     out = subprocess.run(["ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", path],
                          capture_output=True, text=True, check=True).stdout
     return json.loads(out)
+
+
+def first_frame_hdr(path):
+    """Container tags can be missing: look at the colour metadata of the first decoded frame."""
+    try:
+        out = subprocess.run(["ffprobe", "-v", "quiet", "-select_streams", "v:0", "-read_intervals", "%+#1",
+                              "-show_entries", "frame=color_transfer,side_data_list", "-of", "json", path],
+                             capture_output=True, text=True, timeout=120).stdout
+        frame = (json.loads(out or "{}").get("frames") or [{}])[0]
+    except Exception:
+        return False
+    side = json.dumps(frame.get("side_data_list") or []).lower()
+    return frame.get("color_transfer") in ("smpte2084", "arib-std-b67") or "mastering display" in side or "dolby vision" in side
 
 
 def lang_of(st):
@@ -93,7 +107,7 @@ def analyse(path):
     m = re.search(r'"dv_profile": (\d+)', side)
     if m:
         dv_profile = int(m.group(1))
-    hdr = (v.get("color_transfer") in ("smpte2084", "arib-std-b67")) or "dovi" in side
+    hdr = (v.get("color_transfer") in ("smpte2084", "arib-std-b67")) or "dovi" in side or first_frame_hdr(path)
     vkbps = stream_kbps(v)
     if not vkbps and duration:
         vkbps = size * 8 / duration / 1000 - sum(stream_kbps(a) or 640 for a in audio)
@@ -261,7 +275,7 @@ def video_filter(info):
                   "zscale=t=bt709:m=bt709:r=tv"]
     elif info["width"] > 1920:
         chain.append("scale=1920:-2:flags=lanczos")
-    chain.append("format=yuv420p")
+    chain += ["format=yuv420p", "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv"]
     return ",".join(chain)
 
 
