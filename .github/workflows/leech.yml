@@ -67,15 +67,25 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Free disk space
+      - name: Prepare work disk
+        env:
+          MIN_FREE_GB: "40"
         run: |
           echo "JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
           # work on the bigger temporary disk when the runner has one (large 4K sources)
           if [ -d /mnt ] && [ "$(df --output=avail -B1G /mnt | tail -1)" -gt "$(df --output=avail -B1G / | tail -1)" ]; then
             sudo mkdir -p /mnt/work && sudo chown "$USER" /mnt/work
             mkdir -p /mnt/work/leech_work /mnt/work/parts /mnt/work/variants
             ln -sfn /mnt/work/leech_work leech_work; ln -sfn /mnt/work/parts parts; ln -sfn /mnt/work/variants variants
+          fi
+          mkdir -p leech_work
+          free=$(df --output=avail -B1G leech_work/ | tail -1)
+          # deleting the preinstalled SDKs takes ~2 minutes: only when the work disk is short of space
+          if (( free < MIN_FREE_GB )); then
+            echo "only ${free} GB free on the work disk, removing preinstalled SDKs"
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          else
+            echo "${free} GB free on the work disk, no cleanup needed"
           fi
           df -h / /mnt 2>/dev/null || df -h /
 
@@ -87,8 +97,14 @@ jobs:
 
       - name: Install tools
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg aria2 jq >/dev/null
+          need=()
+          for t in ffmpeg:ffmpeg aria2c:aria2 jq:jq; do command -v "${t%%:*}" >/dev/null || need+=("${t##*:}"); done
+          if (( ${#need[@]} )); then
+            echo "installing: ${need[*]}"
+            # try the package lists baked into the image first; refresh them only if that fails
+            sudo apt-get install -y -qq --no-install-recommends "${need[@]}" >/dev/null 2>&1 || \
+              { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends "${need[@]}" >/dev/null; }
+          fi
           python3 -m pip install --quiet pyrofork tgcrypto
           ffmpeg -version | head -1
 
