@@ -4,9 +4,7 @@
 Policy (TeleHub):
   * 4K source             -> "original" (video untouched) + "lite" 1080p H.264 (HDR tone-mapped to SDR),
                              lite audio = E-AC3 5.1 + AAC stereo.
-  * 1080p, video > ~8Mbps -> "replaced": re-encoded 1080p H.264, lossless audio kept + AAC stereo.
-                             Falls back to the original if the encode is not good or small enough.
-  * anything else         -> "original" only.
+  * anything else         -> "original" only (video never re-encoded, whatever its size or bitrate).
   Every output keeps only the original-language and Vietnamese audio tracks, keeps all subtitles, and
   gets an AAC stereo track flagged default so devices that cannot decode TrueHD/DTS-HD still have sound.
   An encode is kept only if its sampled VMAF >= VMAF_MIN (default 95) and it is >= 20% smaller.
@@ -27,7 +25,6 @@ import time
 
 VMAF_MIN = float(os.environ.get("VMAF_MIN", "95"))
 MIN_SAVING = 0.20
-HIGH_BITRATE_KBPS = 8000
 LOSSLESS = {"truehd", "dts", "flac", "alac", "mlp"} | {f"pcm_{x}" for x in ("s16le", "s24le", "s32le", "bluray", "dvd")}
 COMPATIBLE_AUDIO = {"aac", "ac3", "eac3", "mp3"}
 ISO1_TO_3 = {
@@ -371,7 +368,6 @@ def main():
         "dropped:", [f"{a['index']}:{lang_of(a)}" for a in info["audio"] if a not in kept])
 
     is4k = info["width"] >= 2600 or info["height"] >= 1500
-    is1080 = not is4k and (info["width"] >= 1700 or info["height"] >= 760)
     label = args.quality or quality_label(info["height"], info["width"], "")
     plan = []
     deadline = args.deadline or None
@@ -393,15 +389,6 @@ def main():
                 plan.append({"file": lite, "kind": "lite", "quality": "1080p.LITE", "vmaf": score})
             else:
                 log(f"lite: dropped ({score})")
-    elif is1080 and info["vkbps"] > HIGH_BITRATE_KBPS:
-        out, score = try_encode(info, info["path"], os.path.join(args.out_dir, "replaced.mkv"), kept, "copy",
-                                deadline, info["size"], 50, 69)
-        if out:
-            os.remove(info["path"])
-            plan.append({"file": out, "kind": "replaced", "quality": "1080p", "vmaf": score})
-        else:
-            log(f"replace: keeping the original ({score})")
-            plan.append({"file": build_original(info, kept, args.out_dir), "kind": "original", "quality": label})
     else:
         plan.append({"file": build_original(info, kept, args.out_dir), "kind": "original", "quality": label})
 
