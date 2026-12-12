@@ -86,10 +86,7 @@ jobs:
       - name: Install ffmpeg with zscale + libvmaf (for the LITE / re-encoded versions)
         if: ${{ inputs.variants != 'original' }}
         run: |
-          curl -sSL -o /tmp/ffmpeg.tar.xz https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n7.1-latest-linux64-gpl-7.1.tar.xz
-          mkdir -p /tmp/ffmpeg && tar -xf /tmp/ffmpeg.tar.xz -C /tmp/ffmpeg --strip-components=1
-          echo "/tmp/ffmpeg/bin" >> "$GITHUB_PATH"
-          /tmp/ffmpeg/bin/ffmpeg -hide_banner -filters | grep -E " (zscale|libvmaf|tonemap) "
+          bash scripts/install-ffmpeg.sh
 
       - name: Download
         env:
