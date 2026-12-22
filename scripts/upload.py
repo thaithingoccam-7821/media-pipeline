@@ -15,6 +15,7 @@ import asyncio
 import math
 import os
 import re
+import signal
 import sys
 import time
 
@@ -208,6 +209,21 @@ async def upload_part(app: Client, channel: int, path: str, caption: str, bot_id
     return {"part": name, "message_id": msg_id, "size": size}
 
 
+async def delete_uploaded(clients: list, channel: int, results: list) -> None:
+    """A failed or cancelled job must not leave a film with missing parts in the channel: delete what was sent."""
+    ids = [r["message_id"] for r in results if r]
+    if not ids:
+        return
+    for app in clients:
+        try:
+            await app.delete_messages(channel, ids)
+            print(f"[upload] removed {len(ids)} part(s) already uploaded, so no broken film is left in the channel", flush=True)
+            return
+        except Exception as e:
+            print(f"[upload] could not remove uploaded parts with this bot: {str(e)[:120]}", flush=True)
+    print(f"[upload] WARNING: parts {ids} stay in the channel; delete them in TeleHub (Media -> Delete broken parts)", flush=True)
+
+
 async def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--channel", required=True)
@@ -282,7 +298,24 @@ async def main() -> int:
             async with sem:
                 await worker(idx, path)
 
-        await asyncio.gather(*(bounded(i, p) for i, p in enumerate(args.parts)))
+        tasks = [asyncio.create_task(bounded(i, p)) for i, p in enumerate(args.parts)]
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGINT, signal.SIGTERM):  # GitHub sends these when the run is cancelled
+            try:
+                loop.add_signal_handler(sig, lambda: [t.cancel() for t in tasks])
+            except (NotImplementedError, RuntimeError):
+                pass
+        try:
+            await asyncio.gather(*tasks)
+        except BaseException as e:
+            for t in tasks:
+                t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            await delete_uploaded(clients, channel, results)
+            if isinstance(e, asyncio.CancelledError):
+                print("[upload] cancelled", flush=True)
+                return 130
+            raise
     finally:
         for c in clients:
             try:
